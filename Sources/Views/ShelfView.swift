@@ -194,12 +194,10 @@ struct ShelfView: View {
 
                 if store.isDraggingOut {
                     DragOutBoxView(
-                        animationEnabled: !reduceMotion,
                         palette: palette,
                         itemCount: store.items.count
                     )
                     .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     .zIndex(6)
                 }
             }
@@ -211,10 +209,6 @@ struct ShelfView: View {
         .animation(
             reduceMotion ? nil : .smooth(duration: 0.2),
             value: store.items.isEmpty
-        )
-        .animation(
-            reduceMotion ? nil : .smooth(duration: 0.18),
-            value: store.isDraggingOut
         )
     }
 
@@ -407,21 +401,17 @@ struct ShelfView: View {
     }
 }
 
-/// Shown while files are being dragged out of the compact shelf. The box
-/// animation confirms that the shelf has handed the items to the drag session.
+/// Shows drag feedback without starting an animation during AppKit tracking.
 private struct DragOutBoxView: View {
-    let animationEnabled: Bool
     let palette: ShelfPalette
     let itemCount: Int
 
     var body: some View {
         VStack(spacing: 1) {
-            AnimatedSVGView(
-                name: "Empty Box",
-                animationEnabled: animationEnabled,
-                pauseAfterCycle: true
-            )
-            .frame(width: 124, height: 124)
+            Image(systemName: "shippingbox")
+                .font(.system(size: 46, weight: .light))
+                .foregroundStyle(palette.accent)
+                .frame(width: 124, height: 124)
 
             Text(itemCount == 1 ? "拖到目标位置" : "\(itemCount) 项正在拖出")
                 .font(.system(size: 11, weight: .semibold, design: .rounded))

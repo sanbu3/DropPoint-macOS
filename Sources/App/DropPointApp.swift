@@ -1,6 +1,16 @@
 import SwiftUI
 
 @main
+enum DropPointEntryPoint {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.dropFirst().first == "--cli" {
+            exit(ShelfCommand.run(Array(CommandLine.arguments.dropFirst(2))))
+        }
+        DropPointApp.main()
+    }
+}
+
 struct DropPointApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 

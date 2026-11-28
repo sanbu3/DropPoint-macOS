@@ -12,6 +12,44 @@ final class DragLifecycleTests: XCTestCase {
         XCTAssertFalse(gesture.claimDragStart())
     }
 
+    func testDragPreviewUsesOneImageInShelfCoordinatesAndPublishesAllFiles() throws {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let shelf = NSView(frame: NSRect(x: 80, y: 45, width: 250, height: 180))
+        container.addSubview(shelf)
+        let image = NSImage(size: NSSize(width: 76, height: 76))
+        let files = ["first.txt", "second.txt"].map {
+            ShelfItem(url: URL(fileURLWithPath: "/tmp/\($0)"), image: image, isThumbnail: false)
+        }
+
+        let draggingItems = DragPassThroughNSView.makeDraggingItems(files, anchoredAt: NSPoint(x: 135, y: 105), in: shelf)
+
+        XCTAssertEqual(draggingItems.compactMap { $0.item as? URL }, files.map(\.url))
+        XCTAssertEqual(draggingItems.first?.draggingFrame, NSRect(x: 17, y: 22, width: 76, height: 76))
+        for item in draggingItems {
+            XCTAssertGreaterThan(item.draggingFrame.width, 0, "AppKit rejects zero-sized items when starting a session")
+            XCTAssertGreaterThan(item.draggingFrame.height, 0)
+        }
+        let hiddenComponent = try XCTUnwrap(draggingItems.last?.imageComponentsProvider?().first)
+        XCTAssertEqual((hiddenComponent.contents as? NSImage)?.size, NSSize(width: 1, height: 1))
+        let component = try XCTUnwrap(draggingItems.first?.imageComponentsProvider?().first)
+        XCTAssertEqual(component.frame, NSRect(x: 0, y: 0, width: 76, height: 76))
+        XCTAssertTrue(component.contents as? NSImage === image)
+    }
+
+    func testDragWritersRoundTripFileURLsWithoutAdvertisingPromises() throws {
+        let urls = ["first file.txt", "中文 #%.png"].map {
+            FileManager.default.temporaryDirectory.appendingPathComponent($0)
+        }
+        let files = urls.map { ShelfItem(url: $0, image: NSImage(size: NSSize(width: 76, height: 76)), isThumbnail: false) }
+        let items = DragPassThroughNSView.makeDraggingItems(files, anchoredAt: .zero, in: NSView())
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let writers = try items.map { try XCTUnwrap($0.item as? NSURL) }
+        XCTAssertTrue(pasteboard.writeObjects(writers))
+        XCTAssertEqual(pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], urls)
+        XCTAssertFalse(pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self]))
+    }
+
     func testClosingStoreBalancesActiveDragExactlyOnce() {
         let store = ShelfStore()
         var transitions: [Bool] = []

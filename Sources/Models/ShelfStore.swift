@@ -211,16 +211,21 @@ final class ShelfStore {
             dragReturnedToShelf = true
         }
 
-        guard !additions.isEmpty else { return 0 }
+        appendItems(additions, needsPreview: true)
+        return additions.count
+    }
+
+    /// The caller has resolved duplicates and prepared the item's preview.
+    func appendItems(_ additions: [ShelfItem], needsPreview: Bool = false) {
+        guard !additions.isEmpty, !isClosed else { return }
         keepsEmptyShelfAfterOptionClear = false
         items.append(contentsOf: additions)
         onItemCountChanged?(items.count)
         onItemsChanged?()
-        loadThumbnails(for: additions)
+        if needsPreview { loadThumbnails(for: additions) }
         if selectedIDs.isEmpty, let first = items.first { selectedIDs.insert(first.id) }
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         onDropSettled?()
-        return additions.count
     }
 
     func clear() {

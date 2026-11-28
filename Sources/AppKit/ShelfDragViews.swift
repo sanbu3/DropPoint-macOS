@@ -196,8 +196,8 @@ final class DragPassThroughNSView: NSView {
         let onEnded: ((NSDragOperation, Bool) -> Void)?
     }
     private var dragLease: DragLease?
-    private var dragOutMouseDownPoint: NSPoint = .zero
-    private let dragOutThreshold: CGFloat = 5
+    private var dragOutMouseDownEvent: NSEvent?
+    private let dragOutThreshold: CGFloat = 3
 
     override func hitTest(_ point: NSPoint) -> NSView? { self }
 
@@ -254,7 +254,7 @@ final class DragPassThroughNSView: NSView {
         }
         dragOutGesture.mouseDown()
         dragKeepOpen = event.modifierFlags.contains(.shift)
-        dragOutMouseDownPoint = convert(event.locationInWindow, from: nil)
+        dragOutMouseDownEvent = event
         if event.clickCount >= 2 {
             onFileDoubleClick?()
         } else {
@@ -267,26 +267,38 @@ final class DragPassThroughNSView: NSView {
             continueWindowDrag(with: event)
             return
         }
-        guard dropStore?.isClosed != true, !dragOutGesture.hasStartedDrag,
-              let items = itemsProvider?(), !items.isEmpty else { return }
-        let current = convert(event.locationInWindow, from: nil)
-        let dx = current.x - dragOutMouseDownPoint.x
-        let dy = current.y - dragOutMouseDownPoint.y
+        guard dragLease == nil, dropStore?.isClosed != true, let window,
+              let dragView = window.contentView,
+              let mouseDown = dragOutMouseDownEvent else { return }
+        let dx = event.locationInWindow.x - mouseDown.locationInWindow.x
+        let dy = event.locationInWindow.y - mouseDown.locationInWindow.y
         guard dx * dx + dy * dy > dragOutThreshold * dragOutThreshold else { return }
+        guard let items = itemsProvider?(), !items.isEmpty else { return }
         guard dragOutGesture.claimDragStart() else { return }
+        dragOutMouseDownEvent = nil
 
-        let point = convert(event.locationInWindow, from: nil)
-        let draggingItems = items.enumerated().map { index, item -> NSDraggingItem in
-            let draggingItem = NSDraggingItem(pasteboardWriter: item.url as NSURL)
-            let offset = CGFloat(min(index, 2)) * 5
-            let frame = NSRect(x: point.x - 38 + offset, y: point.y - 38 - offset, width: 76, height: 76)
-            draggingItem.setDraggingFrame(frame, contents: item.image)
-            return draggingItem
-        }
+        // AppKit clips the initial image to the initiating view's visible area.
+        // Use the stable shelf root so a tile's small or changing bounds cannot clip it.
+        let draggingItems = Self.makeDraggingItems(items, anchoredAt: mouseDown.locationInWindow, in: dragView)
         dragLease = DragLease(source: self, window: window, keepOpen: dragKeepOpen,
                               action: dragAction, onBegan: onDragBegan, onEnded: onDragOutEnded)
-        let session = beginDraggingSession(with: draggingItems, event: event, source: self)
-        session.animatesToStartingPositionsOnCancelOrFail = true
+        let session = dragView.beginDraggingSession(with: draggingItems, event: mouseDown, source: self)
+        session.draggingLeaderIndex = 0
+    }
+
+    static func makeDraggingItems(_ items: [ShelfItem], anchoredAt windowPoint: NSPoint, in dragView: NSView) -> [NSDraggingItem] {
+        let point = dragView.convert(windowPoint, from: nil)
+        let size = NSSize(width: 76, height: 76)
+        let frame = NSRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                           width: size.width, height: size.height)
+        let transparentImage = NSImage(size: NSSize(width: 1, height: 1))
+        return items.enumerated().map { index, item in
+            let draggingItem = NSDraggingItem(pasteboardWriter: item.url as NSURL)
+            // AppKit validates every item's frame when starting a session, even
+            // invisible items. Keep one visible preview without zero-sized frames.
+            draggingItem.setDraggingFrame(frame, contents: index == 0 ? item.image : transparentImage)
+            return draggingItem
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -301,7 +313,7 @@ final class DragPassThroughNSView: NSView {
         windowDragTracker.end()
         dragOutGesture.mouseUp()
         dragKeepOpen = false
-        dragOutMouseDownPoint = .zero
+        dragOutMouseDownEvent = nil
     }
 
     private func handleBackgroundMouseDown(_ event: NSEvent) {

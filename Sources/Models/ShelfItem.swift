@@ -40,7 +40,7 @@ struct ShelfItem: Identifiable, Hashable {
     }()
 
     @MainActor
-    static func loadPreview(url: URL, maxPixelSize: Int = 152) async -> ShelfItem? {
+    static func loadPreview(url: URL, maxPixelSize: Int = 152, requiresReadableFile: Bool = false) async -> ShelfItem? {
         let fileURL = url.standardizedFileURL
         guard !Task.isCancelled else { return nil }
         let cancellation = ThumbnailCancellation()
@@ -51,6 +51,15 @@ struct ShelfItem: Identifiable, Hashable {
                           FileManager.default.fileExists(atPath: fileURL.path) else {
                         continuation.resume(returning: nil)
                         return
+                    }
+                    if requiresReadableFile {
+                        let resolved = fileURL.resolvingSymlinksInPath()
+                        let kind = try? resolved.resourceValues(forKeys: [.fileResourceTypeKey]).fileResourceType
+                        guard kind == .regular || kind == .directory,
+                              FileManager.default.isReadableFile(atPath: fileURL.path) else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
                     }
                     let values = try? fileURL.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey])
                     let type = values?.isDirectory == true ? UTType.folder : values?.contentType ?? .data

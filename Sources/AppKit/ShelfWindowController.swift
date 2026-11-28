@@ -62,6 +62,7 @@ final class ShelfWindowController: NSWindowController, NSWindowDelegate {
     private var isAnimatingOut: Bool { outDisposition != nil }
     private var pendingDragDisposition: OutDisposition?
     private var hasClosed = false
+    var isClosing: Bool { hasClosed || outDisposition == .close || pendingDragDisposition == .close }
     private var visibilityGeneration = 0
     private var isProgrammaticallyMoving = false
     private var programmaticMoveGeneration = 0

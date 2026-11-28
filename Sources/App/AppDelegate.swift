@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenshotWatcher: DirectoryWatcher!
     private var pendingOpenURLs: [URL] = []
     private var openBatchWorkItem: DispatchWorkItem?
+    private var pendingShelfCommands: [UUID] = []
     private let diagnosticsWatchdog = MainRunLoopWatchdog()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -152,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.screenshotWatcher.setIgnoringChangesFromInternalDrag(active)
         }
 
+        let shouldSpawnOnLaunch = settings.spawnOnLaunch && !CommandLine.arguments.contains(ShelfCommand.launchArgument)
         #if DEBUG
         let demoURLs = ProcessInfo.processInfo.environment["DROPPOINT_DEMO_FILES"]?
             .split(separator: ":")
@@ -171,9 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 demoShelf.store.selectedIDs = Set(demoShelf.store.items.prefix(count).map(\.id))
             }
         }
-        else if settings.spawnOnLaunch { manager.spawn() }
+        else if shouldSpawnOnLaunch { manager.spawn() }
         #else
-        if settings.spawnOnLaunch { manager.spawn() }
+        if shouldSpawnOnLaunch { manager.spawn() }
         #endif
 
         #if DEBUG
@@ -189,6 +191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         #endif
+        for id in pendingShelfCommands { runShelfCommand(id) }
+        pendingShelfCommands.removeAll()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -251,8 +255,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         AppDiagnostics.record("application-open-files", fields: ["count": String(urls.count)])
+        for id in urls.compactMap(ShelfCommand.requestID(from:)) {
+            if manager == nil {
+                pendingShelfCommands.append(id)
+            } else {
+                runShelfCommand(id)
+            }
+        }
         enqueueOpenURLs(urls)
         application.reply(toOpenOrPrint: .success)
+    }
+
+    private func runShelfCommand(_ id: UUID) {
+        guard let manager else { return }
+        Task { await ShelfCommand.receive(id, using: manager) }
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
