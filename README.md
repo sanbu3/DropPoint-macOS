@@ -96,6 +96,56 @@
 
 开启对应手势后，双指轻点可贴边，双指下滑可清空。文件架激活时，连按两次 `⌥` 并在第二次按住至进度满，也能清空并保留空架。
 
+## 命令行上架
+
+从 2.0.23 起，DropPoint 随应用附带 `droppoint` 命令，可从终端、脚本或 Codex 把本机文件直接送进文件架。将应用安装到「应用程序」后，可在终端把命令加到当前会话的 PATH：
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s /Applications/DropPoint.app/Contents/Resources/droppoint "$HOME/.local/bin/droppoint"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+也可以直接使用 `/Applications/DropPoint.app/Contents/Resources/droppoint`。
+
+```sh
+droppoint add --new ~/Desktop/书封1.jpg ~/Desktop/书封2.jpg
+droppoint add --active ~/Desktop/实验记录.pdf
+droppoint add --shelf "科研资料" ~/Desktop/田间照片.jpg
+```
+
+- `--new` 把这一批建成一个新架，至少有一个可导入的文件时才建架。
+- `--active` 优先用当前可见且获焦的架，其次是最近交互的可见架，再其次是最近创建的可见架。
+- `--shelf` 按名称精确匹配已打开的文件架，同名多架时返回错误。
+
+命令会等 DropPoint 处理完，在标准输出返回 JSON。脚本和 Codex 可以读取 `items` 判断每个文件的结果：
+
+```json
+{
+  "shelf": "科研资料",
+  "items": [
+    {"path": "/Users/yourname/Desktop/田间照片.jpg", "status": "added"},
+    {"path": "/Users/yourname/Desktop/实验记录.pdf", "status": "unavailable"}
+  ]
+}
+```
+
+| 状态 | 含义 |
+| --- | --- |
+| `added` | 已上架 |
+| `duplicate` | 相同路径已经在架上，或在同一批次中重复 |
+| `unavailable` | 路径无效或文件暂不可读，批次里的其他有效文件照常上架 |
+
+全部上架或跳过重复项时，退出码为 `0`。有不可用文件、目标架找不到或重名、调用失败时，退出码为 `1`。文件架定位错误写入 JSON 的 `error` 字段，命令启动或通信错误写到标准错误。命令格式错误返回 `2`，可运行 `droppoint add --help` 查看用法。
+
+## Alfred 5 文件上架
+
+在 Alfred 5 中导入 DropPoint 工作流。在搜索结果中选中文件，按右方向键打开通用操作，选择「添加到 DropPoint 文件架」。一次可上架一个或多个文件、文件夹和应用包，每次建立一个新文件架。亦可在 Finder 多选后使用 Alfred 的通用操作快捷键。需要启用 Alfred Powerpack，并将 DropPoint 安装在 `/Applications`。
+
+## 从文件架卸载应用
+
+选中位于「应用程序」文件夹中的可卸载第三方应用，右键选择「卸载应用…」。确认页会列出当前用户 Library 下能通过应用 Bundle ID 精确匹配的关联文件。需要一起清理的文件可手动勾选，选中的项目会移到废纸篓。运行中的应用请先退出。
+
 ## 开发缘起与致谢
 
 我最早是因为看到 [Dropover](https://dropoverapp.com/) 的完整功能需要付费，想给自己做一个免费、开源的文件架：平时收几张图、传几份文件，拖动到一半有地方先放下就够用。做着做着，又加上了我自己常用的截图、压图和批量整理。

@@ -27,6 +27,8 @@ final class GlobalHotKeyMonitor {
         ),
     ]
 
+    var onRecordShortcut: ((ShelfShortcut) -> Bool)?
+    var onScreenshotShortcut: (() -> Void)?
     var onMainShortcut: (() -> Void)?
     var onClipboardShortcut: (() -> Void)?
     var onRestoreShortcut: (() -> Void)?
@@ -34,6 +36,8 @@ final class GlobalHotKeyMonitor {
     var onHoveredShelfPreviewShortcut: (() -> Void)?
 
     private var eventHandler: EventHandlerRef?
+    private var screenshotShortcut: ShelfShortcut?
+    private var screenshotHotKey: EventHotKeyRef?
     private var mainShortcut: ShelfShortcut?
     private var mainHotKey: EventHotKeyRef?
     private var clipboardHotKey: EventHotKeyRef?
@@ -46,7 +50,7 @@ final class GlobalHotKeyMonitor {
         registrationErrors.isEmpty ? nil : registrationErrors.joined(separator: "\n")
     }
 
-    func start(shortcut: ShelfShortcut = .standard) {
+    func start(shortcut: ShelfShortcut = .standard, screenshotShortcut: ShelfShortcut? = nil) {
         guard eventHandler == nil else { return }
         registrationErrors.removeAll()
         AppDiagnostics.record("hotkeys-start", category: "Input")
@@ -91,6 +95,13 @@ final class GlobalHotKeyMonitor {
             registrationErrors.append("\(shortcut.label) 无法注册（错误 \(mainStatus)）")
         }
 
+        if let screenshotShortcut {
+            let status = setScreenshotShortcut(screenshotShortcut)
+            if status != noErr {
+                registrationErrors.append("截图快捷键 \(screenshotShortcut.label)：\(Self.registrationFailure(status))")
+            }
+        }
+
         let clipboardID = EventHotKeyID(signature: signature, id: 2)
         let clipboardStatus = RegisterEventHotKey(
             UInt32(kVK_ANSI_A),
@@ -122,32 +133,62 @@ final class GlobalHotKeyMonitor {
 
     @discardableResult
     func setMainShortcut(_ shortcut: ShelfShortcut) -> OSStatus {
-        guard eventHandler != nil, !shortcut.conflictsWithApp else { return OSStatus(paramErr) }
-        if let current = mainShortcut, current.keyCode == shortcut.keyCode,
-           current.modifiers == shortcut.modifiers { return noErr }
-        let id = EventHotKeyID(signature: fourCharacterCode("DPNT"), id: 1)
-        var replacement: EventHotKeyRef?
-        let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id,
-                                         GetApplicationEventTarget(), 0, &replacement)
-        if status == noErr {
-            if let mainHotKey { UnregisterEventHotKey(mainHotKey) }
-            mainHotKey = replacement
-            mainShortcut = shortcut
+        guard !shortcut.matches(screenshotShortcut) else { return OSStatus(eventHotKeyExistsErr) }
+        return replace(shortcut, id: 1, current: &mainShortcut, hotKey: &mainHotKey)
+    }
+
+    @discardableResult
+    func setScreenshotShortcut(_ shortcut: ShelfShortcut?) -> OSStatus {
+        guard shortcut?.matches(mainShortcut) != true else { return OSStatus(eventHotKeyExistsErr) }
+        return replace(shortcut, id: 6, current: &screenshotShortcut, hotKey: &screenshotHotKey)
+    }
+
+    static func registrationFailure(_ status: OSStatus) -> String {
+        if status == OSStatus(eventHotKeyExistsErr) { return "快捷键已被占用，请试试其他组合。" }
+        return "macOS 无法注册此快捷键（错误 \(status)），请试试其他组合。"
+    }
+
+    private func replace(_ shortcut: ShelfShortcut?, id: UInt32, current: inout ShelfShortcut?,
+                         hotKey: inout EventHotKeyRef?) -> OSStatus {
+        if let shortcut {
+            guard eventHandler != nil, !shortcut.conflictsWithApp else { return OSStatus(paramErr) }
+            if shortcut.matches(current) { return noErr }
+            if shortcut.modifierPair != nil {
+                if let hotKey { UnregisterEventHotKey(hotKey) }
+                hotKey = nil
+                current = shortcut
+                return noErr
+            }
+            let identifier = EventHotKeyID(signature: fourCharacterCode("DPNT"), id: id)
+            var replacement: EventHotKeyRef?
+            let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, identifier,
+                                             GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &replacement)
+            guard status == noErr else {
+                AppDiagnostics.record("hotkey-registration-failed", category: "Input",
+                                      fields: ["id": String(id), "status": String(status)])
+                return status
+            }
+            if let hotKey { UnregisterEventHotKey(hotKey) }
+            hotKey = replacement
         } else {
-            AppDiagnostics.record("hotkey-registration-failed", category: "Input",
-                                  fields: ["action": "main", "status": String(status)])
+            if let hotKey { UnregisterEventHotKey(hotKey) }
+            hotKey = nil
         }
-        return status
+        current = shortcut
+        return noErr
     }
 
     func stop() {
         AppDiagnostics.record("hotkeys-stop", category: "Input")
+        if let screenshotHotKey { UnregisterEventHotKey(screenshotHotKey) }
         if let mainHotKey { UnregisterEventHotKey(mainHotKey) }
         if let clipboardHotKey { UnregisterEventHotKey(clipboardHotKey) }
         if let restoreHotKey { UnregisterEventHotKey(restoreHotKey) }
         if let hoveredShelfPasteHotKey { UnregisterEventHotKey(hoveredShelfPasteHotKey) }
         if let hoveredShelfPreviewHotKey { UnregisterEventHotKey(hoveredShelfPreviewHotKey) }
         if let eventHandler { RemoveEventHandler(eventHandler) }
+        screenshotShortcut = nil
+        screenshotHotKey = nil
         mainShortcut = nil
         mainHotKey = nil
         clipboardHotKey = nil
@@ -195,11 +236,22 @@ final class GlobalHotKeyMonitor {
     }
 
     private func handle(_ id: UInt32) {
+        let binding: ShelfShortcut?
+        switch id {
+        case 1: binding = mainShortcut
+        case 2: binding = ShelfShortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(shiftKey | optionKey), label: "⌥⇧A")
+        case 3: binding = ShelfShortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(cmdKey | shiftKey), label: "⇧⌘T")
+        case 4: binding = ShelfShortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey), label: "⌘V")
+        case 6: binding = screenshotShortcut
+        default: binding = nil
+        }
+        if let binding, onRecordShortcut?(binding) == true { return }
         if id == 1 { onMainShortcut?() }
         else if id == 2 { onClipboardShortcut?() }
         else if id == 3 { onRestoreShortcut?() }
         else if id == 4 { onHoveredShelfPasteShortcut?() }
         else if id == 5 { onHoveredShelfPreviewShortcut?() }
+        else if id == 6 { onScreenshotShortcut?() }
     }
 
     private func fourCharacterCode(_ value: String) -> OSType {

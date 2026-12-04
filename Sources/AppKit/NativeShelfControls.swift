@@ -8,6 +8,7 @@ struct NativeShelfAction: NSViewRepresentable {
     var enabled = true
     var menu: (() -> NSMenu)?
     var hover: ((Bool) -> Void)?
+    var doubleClick: (() -> Void)?
     let action: () -> Void
 
     func makeNSView(context: Context) -> ShelfNativeButton {
@@ -25,6 +26,7 @@ struct NativeShelfAction: NSViewRepresentable {
         button.actionBody = action
         button.hoverBody = hover
         button.menuProvider = menu
+        button.doubleClickBody = doubleClick
         button.isEnabled = enabled && context.environment.isEnabled
         button.toolTip = label
         button.setAccessibilityLabel(label)
@@ -34,6 +36,7 @@ struct NativeShelfAction: NSViewRepresentable {
         button.actionBody = nil
         button.hoverBody = nil
         button.menuProvider = nil
+        button.doubleClickBody = nil
     }
 }
 
@@ -54,8 +57,18 @@ final class ShelfNativeButton: NSButton {
     override func mouseExited(with event: NSEvent) { hoverBody?(false) }
 
     var actionBody: (() -> Void)?
+    var doubleClickBody: (() -> Void)?
     var menuProvider: (() -> NSMenu)?
     override var acceptsFirstResponder: Bool { isEnabled }
+    override func mouseDown(with event: NSEvent) {
+        // A disabled control still hit-tests for input; keep double-click alive
+        // so a one-file shelf can rename its file without enabling expand.
+        if event.clickCount >= 2, let doubleClickBody {
+            doubleClickBody()
+            return
+        }
+        super.mouseDown(with: event)
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     @objc func activate() {
         guard isEnabled else { return }
@@ -95,9 +108,17 @@ final class ShelfNativeTitleView: NSView {
 
 extension View {
     @ViewBuilder
-    func nativeShelfAction(_ label: String, enabled: Bool = true, hover: ((Bool) -> Void)? = nil, action: @escaping () -> Void) -> some View {
+    func nativeShelfAction(
+        _ label: String,
+        enabled: Bool = true,
+        hover: ((Bool) -> Void)? = nil,
+        doubleClick: (() -> Void)? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         if #available(macOS 27, *) {
-            accessibilityHidden(true).overlay(NativeShelfAction(label: label, enabled: enabled, hover: hover, action: action))
+            accessibilityHidden(true).overlay(NativeShelfAction(
+                label: label, enabled: enabled, hover: hover, doubleClick: doubleClick, action: action
+            ))
         } else { onHover { hover?($0 && enabled) } }
     }
     @ViewBuilder

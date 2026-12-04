@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PermissionGuideView: View {
     let presentation: PermissionGuidePresentation
+    let onRevealApplication: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -27,6 +28,11 @@ struct PermissionGuideView: View {
             if presentation.phase == .waiting {
                 ProgressView().controlSize(.small).accessibilityLabel("正在检测授权")
             }
+            if !presentation.isDragging, !presentation.hasConfirmedGrant {
+                Button("在 Finder 显示", action: onRevealApplication)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary).frame(width: 24, height: 24)
@@ -44,19 +50,20 @@ struct PermissionGuideView: View {
     }
     private var title: String {
         switch presentation.phase {
-        case .idle: "拖动 DropPoint 图标到输入监控列表"
+        case .idle: "将当前 DropPoint 添加到输入监控"
         case .dragging: "松开图标以添加 DropPoint"
         case .waiting: "请打开 DropPoint 的开关"
+        case .rejected: "系统设置未接收拖放"
         case .retry: "还未检测到权限"
         case .complete: "授权已完成"
         }
     }
     private var detail: String {
         switch presentation.phase {
-        case .idle: "添加后开启 DropPoint 开关。列表里已有 DropPoint 时，可直接开启。"
+        case .idle: "点击列表下方的「＋」选择当前应用，然后打开开关。"
         case .dragging: "添加后打开开关，系统可能要求密码或 Touch ID。"
-        case .waiting: "正在检测，完成后自动关闭引导和设置。"
-        case .retry: "打开 DropPoint 开关，或将图标重新拖入列表。引导会继续检测。"
+        case .waiting: "正在检测。确认授权后会自动收起这条引导。"
+        case .rejected, .retry: "请通过「＋」添加 Finder 中显示的 DropPoint，再打开对应开关。"
         case .complete(let restart): restart ? "权限已记录，重新启动 DropPoint 后生效。" : "现在可以使用晃动与修饰键唤出。"
         }
     }

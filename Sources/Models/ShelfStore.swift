@@ -2,6 +2,24 @@ import AppKit
 import Foundation
 import Observation
 
+enum ShelfItemRenameError: LocalizedError {
+    case emptyName
+    case unchanged
+    case containsSlash
+    case alreadyExists(String)
+    case moveFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName: "名称不能为空。"
+        case .unchanged: ""
+        case .containsSlash: "名称不能包含斜杠“/”。"
+        case .alreadyExists(let name): "同一文件夹中已存在“\(name)”。"
+        case .moveFailed(let message): message
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ShelfStore {
@@ -50,6 +68,7 @@ final class ShelfStore {
     var focusShelfOnShow = false
     var instantActionsEnabled = true
     var showQuickActionBar = true
+    var showsFileTypeLabel = false
     private var isGroupingInFolder = false
     var hiddenShelfMenuOptions: Set<ShelfMenuOption> = []
     var enabledActions = ShelfAction.defaultActions
@@ -71,6 +90,8 @@ final class ShelfStore {
     @ObservationIgnored var onDropSettled: (() -> Void)?
     @ObservationIgnored var onEmptied: (() -> Void)?
     @ObservationIgnored var onItemCountChanged: ((Int) -> Void)?
+    var inlineRenameRequest = 0
+    @ObservationIgnored var isRenamingInline = false
     @ObservationIgnored var onItemsChanged: (() -> Void)?
     @ObservationIgnored var onShelfMetadataChanged: (() -> Void)?
     @ObservationIgnored var onPinRequested: (() -> Void)?
@@ -211,16 +232,21 @@ final class ShelfStore {
             dragReturnedToShelf = true
         }
 
-        guard !additions.isEmpty else { return 0 }
+        appendItems(additions, needsPreview: true)
+        return additions.count
+    }
+
+    /// The caller has resolved duplicates and prepared the item's preview.
+    func appendItems(_ additions: [ShelfItem], needsPreview: Bool = false) {
+        guard !additions.isEmpty, !isClosed else { return }
         keepsEmptyShelfAfterOptionClear = false
         items.append(contentsOf: additions)
         onItemCountChanged?(items.count)
         onItemsChanged?()
-        loadThumbnails(for: additions)
+        if needsPreview { loadThumbnails(for: additions) }
         if selectedIDs.isEmpty, let first = items.first { selectedIDs.insert(first.id) }
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         onDropSettled?()
-        return additions.count
     }
 
     func clear() {
@@ -568,31 +594,49 @@ final class ShelfStore {
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        renameWithFeedback(item, to: field.stringValue)
+    }
 
-        let newName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newName.isEmpty, newName != item.name else { return }
-        guard !newName.contains("/") else {
-            presentError("名称不能包含斜杠“/”。")
+    /// Inline/callers' entry point: keeps the rename alerts in one place.
+    func renameWithFeedback(_ item: ShelfItem, to newName: String) {
+        do {
+            try rename(item, to: newName)
+        } catch ShelfItemRenameError.unchanged {
             return
+        } catch {
+            presentError(error.localizedDescription)
         }
-        let destination = item.url.deletingLastPathComponent().appendingPathComponent(newName)
+    }
+
+    /// Renames the item's file in place and keeps the shelf entry in sync.
+    /// Shared by the rename prompt and the double-click name chip.
+    @discardableResult
+    func rename(_ item: ShelfItem, to newName: String) throws -> ShelfItem {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ShelfItemRenameError.emptyName }
+        guard trimmed != item.name else { throw ShelfItemRenameError.unchanged }
+        guard !trimmed.contains("/") else { throw ShelfItemRenameError.containsSlash }
+        let destination = item.url.deletingLastPathComponent().appendingPathComponent(trimmed)
         guard !FileManager.default.fileExists(atPath: destination.path) else {
-            presentError("同一文件夹中已存在“\(newName)”。")
-            return
+            throw ShelfItemRenameError.alreadyExists(trimmed)
         }
         do {
             try FileManager.default.moveItem(at: item.url, to: destination)
         } catch {
-            presentError(error.localizedDescription)
-            return
+            throw ShelfItemRenameError.moveFailed(error.localizedDescription)
         }
-        guard let index = items.firstIndex(where: { $0.id == item.id }),
-              let renamed = ShelfItem.make(url: destination) else { return }
-        cancelThumbnailTasks(for: [item.id])
-        items[index] = renamed
-        selectedIDs = [renamed.id]
-        loadThumbnails(for: [renamed])
-        onItemsChanged?()
+        guard let renamed = ShelfItem.make(url: destination) else {
+            throw ShelfItemRenameError.moveFailed("无法读取重命名后的文件。")
+        }
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            cancelThumbnailTasks(for: [item.id])
+            items[index] = renamed
+            selectedIDs.remove(item.id)
+            selectedIDs.insert(renamed.id)
+            loadThumbnails(for: [renamed])
+            onItemsChanged?()
+        }
+        return renamed
     }
 
     func moveSelectedItems(by offset: Int) {

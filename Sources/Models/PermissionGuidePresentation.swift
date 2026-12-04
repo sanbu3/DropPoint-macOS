@@ -3,7 +3,7 @@ import Observation
 
 @MainActor @Observable
 final class PermissionGuidePresentation {
-    enum Phase: Equatable { case idle, dragging, waiting, retry, complete(requiresRelaunch: Bool) }
+    enum Phase: Equatable { case idle, dragging, waiting, rejected, retry, complete(requiresRelaunch: Bool) }
     private(set) var phase: Phase = .idle
     private(set) var isDragging = false
     private var waitingSince: TimeInterval?
@@ -17,7 +17,7 @@ final class PermissionGuidePresentation {
     func endDrag(accepted: Bool, now: TimeInterval) {
         isDragging = false
         guard !hasConfirmedGrant else { return }
-        phase = accepted ? .waiting : .retry
+        phase = accepted ? .waiting : .rejected
         waitingSince = accepted ? now : nil
     }
     func refresh(permission: InputMonitoringPermissionService.State, now: TimeInterval) {

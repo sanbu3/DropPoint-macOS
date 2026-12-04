@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum SettingsPage: String, CaseIterable, Identifiable {
     case activation
+    case keyboard
     case interaction
     case general
     case actions
@@ -14,6 +15,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .activation: "唤出方式"
+        case .keyboard: "键盘快捷键"
         case .interaction: "文件架行为"
         case .general: "通用"
         case .actions: "快捷操作"
@@ -25,6 +27,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .activation: "cursorarrow.motionlines"
+        case .keyboard: "keyboard"
         case .interaction: "cursorarrow.rays"
         case .general: "gearshape"
         case .actions: "bolt.fill"
@@ -35,7 +38,8 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .activation: "唤出方式、截图与权限"
+        case .activation: "唤出方式与系统权限"
+        case .keyboard: "新建文件架与截图"
         case .interaction: "默认行为与窗口操作"
         case .general: "外观、启动与生命周期"
         case .actions: "服务与系统集成"
@@ -56,8 +60,9 @@ struct SettingsView: View {
     @State private var launchAtLogin = LaunchAtLoginService.isEnabled
     @State private var loginItemError: String?
     @State private var keyMonitor: Any?
-    @State private var recordingShelfShortcut = false
-    @State private var shortcutError: String?
+    private enum ShortcutField { case shelf, screenshot }
+    @State private var recordingShortcut: ShortcutField?
+    @State private var shortcutError: (field: ShortcutField, message: String)?
 
     init(
         settings: AppSettings,
@@ -102,6 +107,10 @@ struct SettingsView: View {
         .focusEffectDisabled()
         .onAppear { installKeyMonitor() }
         .onDisappear { removeKeyMonitor() }
+        .onChange(of: selection) {
+            stopRecordingShortcut()
+            shortcutError = nil
+        }
         .onChange(of: draft) { settings.apply(draft) }
         .alert("无法更改登录启动设置", isPresented: loginErrorPresented) {
             Button("好", role: .cancel) { loginItemError = nil }
@@ -211,6 +220,7 @@ struct SettingsView: View {
                 pageHeader
                 switch selection {
                 case .activation: activationPage
+                case .keyboard: keyboardPage
                 case .interaction: interactionPage
                 case .general: generalPage
                 case .actions: actionsPage
@@ -269,6 +279,7 @@ struct SettingsView: View {
     private var pageDescription: String {
         switch selection {
         case .activation: "决定拖动文件时如何唤出文件架，以及新窗口出现的位置。"
+        case .keyboard: "设置新建文件架和截取最近窗口的按键组合。"
         case .interaction: "设置文件、窗口和拖出内容时的默认行为。"
         case .general: "管理菜单栏、程序坞、登录启动和应用生命周期。"
         case .actions: "选择文件架菜单中可直接执行的系统分享与文件操作。"
@@ -287,6 +298,10 @@ struct SettingsView: View {
                 ) {
                     HStack(spacing: 8) {
                         DropPointPermissionBadge(state: inputMonitoringPermission.state, permissionName: "输入监控")
+                        if inputMonitoringPermission.state == .notGranted {
+                            Button("手动添加…") { inputMonitoringPermission.showManualGuide() }
+                                .controlSize(.small)
+                        }
                         Button(inputMonitoringPermission.buttonTitle) {
                             inputMonitoringPermission.performPrimaryAction()
                         }
@@ -310,6 +325,12 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Button("重新检测权限") {
+                inputMonitoringPermission.refresh()
+                screenRecordingPermission.refresh()
+            }
+            .controlSize(.small)
 
             DropPointSettingsCard {
                 VStack(spacing: 0) {
@@ -358,20 +379,47 @@ struct SettingsView: View {
                     settingRow(icon: "rectangle.inset.filled", title: "默认文件架位置", detail: "适用于快捷键和菜单栏创建的窗口。") {
                         optionPicker($draft.shelfPosition)
                     }
-                    Divider().padding(.leading, 54)
-                    settingRow(icon: "keyboard.badge.ellipsis",
-                               title: draft.shortcutAction == .spawn ? "新建文件架快捷键" : "显示或隐藏文件架快捷键",
-                               detail: shortcutError ?? "点按后录入按键组合。按 Esc 取消。") {
-                        Button(recordingShelfShortcut ? "请按快捷键…" : settings.shelfShortcut.label) {
-                            shortcutError = nil
-                            recordingShelfShortcut.toggle()
-                        }
-                        Button("恢复默认") { saveShelfShortcut(.standard) }
-                            .disabled(settings.shelfShortcut == .standard && !recordingShelfShortcut)
+                }
+            }
+        }
+    }
+
+    private var keyboardPage: some View {
+        DropPointSettingsCard {
+            VStack(spacing: 0) {
+                settingRow(icon: "keyboard.badge.ellipsis",
+                           title: draft.shortcutAction == .spawn ? "新建文件架快捷键" : "显示或隐藏文件架快捷键",
+                           detail: shortcutDetail(.shelf, fallback: "可同时按下左右 Option、Command、Control 或 Shift。按 Esc 取消。")) {
+                    Button(recordingShortcut == .shelf ? "请按快捷键…" : settings.shelfShortcut.label) {
+                        recordShortcut(.shelf)
                     }
-                    Divider().padding(.leading, 54)
-                    settingRow(icon: "keyboard", title: "快捷键操作", detail: "⌥⇧A 从剪贴板新建文件架。") {
-                        optionPicker($draft.shortcutAction)
+                    Button("恢复默认") { saveShortcut(.standard, for: .shelf) }
+                        .disabled(settings.shelfShortcut == .standard && recordingShortcut != .shelf)
+                }
+                Divider().padding(.leading, 54)
+                settingRow(icon: "camera.viewfinder", title: "截图快捷键",
+                           detail: shortcutDetail(.screenshot, fallback: "可录入普通组合或双侧修饰键。全局双侧修饰键需要输入监控。")) {
+                    Button(recordingShortcut == .screenshot ? "请按快捷键…" : screenshotShortcutLabel) {
+                        recordShortcut(.screenshot)
+                    }
+                    Button("清除组合") { saveShortcut(nil, for: .screenshot) }
+                        .disabled(settings.screenshotShortcut == nil)
+                }
+                Divider().padding(.leading, 54)
+                settingRow(icon: "keyboard", title: "快捷键操作", detail: "⌥⇧A 从剪贴板新建文件架。") {
+                    optionPicker($draft.shortcutAction)
+                }
+                Divider().padding(.leading, 54)
+                settingRow(
+                    icon: "camera.viewfinder",
+                    title: "左右 Command 同按截图",
+                    detail: settings.screenshotShortcut == nil ? "同时按下左右 Command，截取光标下最近的窗口并放入文件架。" : "设置了自定义截图组合。清除组合后可继续使用左右 Command。"
+                ) {
+                    HStack(spacing: 10) {
+                        DropPointPermissionBadge(state: screenRecordingPermission.state, permissionName: "屏幕录制", showsPermissionName: true)
+                        Toggle("左右 Command 同按截图", isOn: $draft.doubleCommandScreenshotEnabled)
+                            .labelsHidden()
+                            .disabled(settings.screenshotShortcut != nil || settings.shelfShortcut.modifierPair == .command)
                     }
                 }
             }
@@ -398,17 +446,7 @@ struct SettingsView: View {
                     Divider().padding(.leading, 54)
                     toggleSetting("显示快捷操作栏", detail: "在展开的文件架中显示常用操作按钮。", icon: "bolt.horizontal", value: $draft.showQuickActionBar)
                     Divider().padding(.leading, 54)
-                    settingRow(
-                        icon: "camera.viewfinder",
-                        title: "左右 Command 同按截图",
-                        detail: "同时按下左右 Command，截取光标下最近的窗口并放入文件架。"
-                    ) {
-                        HStack(spacing: 10) {
-                            DropPointPermissionBadge(state: screenRecordingPermission.state, permissionName: "屏幕录制", showsPermissionName: true)
-                            Toggle("左右 Command 同按截图", isOn: $draft.doubleCommandScreenshotEnabled)
-                                .labelsHidden()
-                        }
-                    }
+                    toggleSetting("显示文件类型", detail: "在详细列表的文件名下方显示 PNG、PDF 等类型标签；默认关闭。", icon: "tag", value: $draft.showsFileTypeLabel)
                     Divider().padding(.leading, 54)
                     toggleSetting("窗口显示时获取焦点", detail: "文件架默认不抢焦点；启用后将成为活动窗口。", icon: "scope", value: $draft.focusShelfOnShow)
                     Divider().padding(.leading, 54)
@@ -934,26 +972,65 @@ struct SettingsView: View {
         draft.customActions.append(action)
     }
 
-    private func saveShelfShortcut(_ shortcut: ShelfShortcut) {
-        recordingShelfShortcut = false
-        if shortcut.conflictsWithApp || settings.registerShelfShortcut?(shortcut) == false {
-            shortcutError = "这个快捷键已被占用，请试试其他组合。"
+    private var screenshotShortcutLabel: String {
+        settings.effectiveScreenshotShortcut?.label ?? "未设置"
+    }
+
+    private func shortcutDetail(_ field: ShortcutField, fallback: String) -> String {
+        shortcutError?.field == field ? shortcutError?.message ?? fallback : fallback
+    }
+
+    private func recordShortcut(_ field: ShortcutField) {
+        shortcutError = nil
+        if recordingShortcut == field {
+            stopRecordingShortcut()
+        } else {
+            recordingShortcut = field
+            settings.recordRegisteredShortcut = { shortcut in saveShortcut(shortcut, for: field) }
+        }
+    }
+
+    private func stopRecordingShortcut() {
+        recordingShortcut = nil
+        settings.recordRegisteredShortcut = nil
+    }
+
+    private func saveShortcut(_ shortcut: ShelfShortcut?, for field: ShortcutField) {
+        stopRecordingShortcut()
+        let other = field == .shelf ? settings.effectiveScreenshotShortcut : settings.shelfShortcut
+        if shortcut?.conflictsWithApp == true || shortcut?.matches(other) == true {
+            shortcutError = (field, "这个组合已用于 DropPoint 的其他操作。")
             return
         }
+        switch field {
+        case .shelf:
+            guard let shortcut else { return }
+            if let error = settings.registerShelfShortcut?(shortcut) {
+                shortcutError = (field, error)
+                return
+            }
+            settings.shelfShortcut = shortcut
+        case .screenshot:
+            if let error = settings.registerScreenshotShortcut?(shortcut) {
+                shortcutError = (field, error)
+                return
+            }
+            settings.screenshotShortcut = shortcut
+        }
         shortcutError = nil
-        settings.shelfShortcut = shortcut
     }
 
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if recordingShelfShortcut, event.window?.title == "DropPoint 设置" {
+            if let field = recordingShortcut, event.window?.title == "DropPoint 设置" {
                 if event.keyCode == 53 {
-                    recordingShelfShortcut = false
+                    stopRecordingShortcut()
+                    shortcutError = nil
                 } else if let shortcut = ShelfShortcut(event: event) {
-                    saveShelfShortcut(shortcut)
+                    saveShortcut(shortcut, for: field)
                 } else {
-                    shortcutError = "请同时按住修饰键和另一个按键。"
+                    shortcutError = (field, "请录入修饰键加普通键，或同时按下同一种修饰键的左右两侧。")
                 }
                 return nil
             }
@@ -971,5 +1048,6 @@ struct SettingsView: View {
     private func removeKeyMonitor() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        stopRecordingShortcut()
     }
 }

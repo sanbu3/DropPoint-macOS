@@ -132,6 +132,7 @@ final class ShelfWindowManager {
     private(set) var internalDragCount = 0
 
     private var shelves: [ShelfWindowController] = []
+    private weak var lastInteractedShelf: ShelfWindowController?
     private var settingsWindowController: NSWindowController?
     private var permissionGuideController: PermissionGuideWindowController?
     private let quickLookPreviewController = QuickLookPreviewController()
@@ -243,6 +244,45 @@ final class ShelfWindowManager {
         return controller
     }
 
+    func addFromCommand(
+        _ candidates: [(path: String, item: ShelfItem?)],
+        to target: ShelfCommand.Target
+    ) -> ShelfCommand.Response {
+        let openShelves = shelves.filter { !$0.isClosing && !transientIDs.contains(ObjectIdentifier($0)) }
+        let destination: ShelfWindowController?
+        switch target {
+        case .new:
+            destination = nil
+        case .active:
+            let visible = openShelves.filter { $0.window?.isVisible == true }
+            guard let active = visible.first(where: { $0.window?.isKeyWindow == true })
+                ?? visible.first(where: { $0 === lastInteractedShelf })
+                ?? visible.last else {
+                return ShelfCommand.Response(error: "当前没有可见的文件架。可用 --new 新建。")
+            }
+            destination = active
+        case .named(let name):
+            let matches = openShelves.filter { $0.store.shelfName == name }
+            guard let match = matches.first, matches.count == 1 else {
+                let reason = matches.isEmpty ? "找不到已打开的文件架「\(name)」。" : "有多个文件架名为「\(name)」。"
+                return ShelfCommand.Response(error: reason)
+            }
+            destination = match
+        }
+
+        var seen = Set(destination?.store.items.map(\.id) ?? [])
+        var additions: [ShelfItem] = []
+        let results = candidates.map { path, item -> ShelfCommand.ItemResult in
+            guard let item else { return .init(path: path, status: .unavailable) }
+            guard seen.insert(item.id).inserted else { return .init(path: path, status: .duplicate) }
+            additions.append(item)
+            return .init(path: path, status: .added)
+        }
+        let controller = destination ?? (additions.isEmpty ? nil : spawn())
+        controller?.store.appendItems(additions)
+        return ShelfCommand.Response(shelf: controller?.store.displayTitle, items: results)
+    }
+
     private func closeEmptyShelves() {
         for controller in shelves where canAutoCloseEmptyShelf(controller) {
             controller.closeAnimated()
@@ -315,6 +355,7 @@ final class ShelfWindowManager {
             self.postDropSnapTimers.removeValue(forKey: identifier)
             guard self.settings.autoSnapAfterDrop,
                   self.shelves.contains(where: { $0 === controller }),
+                  !controller.store.isDraggingOut,
                   controller.window?.isVisible == true else { return }
             self.snapAfterDrop(controller)
         }
@@ -536,20 +577,11 @@ final class ShelfWindowManager {
 
     // MARK: - Double Command screenshot
 
-    func captureNearestWindowToShelf() {
+    func captureNearestWindowToShelf(showPermissionSettings: Bool = true) {
         guard !isCapturingScreenshot else { return }
         screenRecordingPermission.refresh()
-        switch screenRecordingPermission.state {
-        case .active:
-            break
-        case .notGranted:
-            screenRecordingPermission.requestAccess()
-            if screenRecordingPermission.state != .active {
-                showScreenRecordingPermissionAlert()
-            }
-            return
-        case .requiresRelaunch:
-            showScreenRecordingPermissionAlert()
+        guard screenRecordingPermission.state == .active else {
+            if showPermissionSettings { showSettings() }
             return
         }
 
@@ -608,33 +640,11 @@ final class ShelfWindowManager {
         }
     }
 
-    private func showScreenRecordingPermissionAlert() {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "需要屏幕录制权限"
-        if screenRecordingPermission.state == .requiresRelaunch {
-            alert.informativeText = "系统已记录屏幕录制权限。请退出并重新打开 DropPoint 后再试。"
-            alert.addButton(withTitle: "好")
-            alert.runModal()
-            return
-        }
-        alert.informativeText = "双 Command 截图需要截取最近的窗口。请在系统设置 › 隐私与安全性 › 屏幕录制中允许 DropPoint。"
-        alert.addButton(withTitle: "打开系统设置")
-        alert.addButton(withTitle: "稍后")
-        if alert.runModal() == .alertFirstButtonReturn {
-            screenRecordingPermission.openSystemSettings()
-        }
-    }
-
     func showPermissionGuide() {
-        if let controller = permissionGuideController {
-            controller.show()
-            return
-        }
-        let controller = PermissionGuideWindowController(
-            permission: inputMonitoringPermission,
-            onAuthorizationCompleted: { [weak self] in self?.settingsWindowController?.close() }
-        ) { [weak self] in
+        guard permissionGuideController == nil else { return }
+        inputMonitoringPermission.refresh()
+        guard inputMonitoringPermission.state == .notGranted else { return }
+        let controller = PermissionGuideWindowController(permission: inputMonitoringPermission) { [weak self] in
             self?.permissionGuideController = nil
         }
         permissionGuideController = controller
@@ -839,7 +849,10 @@ final class ShelfWindowManager {
         controller.onImmediateSnapRequested = { [weak self] controller in
             self?.snapAfterDrop(controller)
         }
-        controller.onInteraction = { [weak self] controller in self?.scheduleIdleSnap(controller) }
+        controller.onInteraction = { [weak self] controller in
+            self?.lastInteractedShelf = controller
+            self?.scheduleIdleSnap(controller)
+        }
         controller.onHoverChanged = { [weak self] controller, isInside in
             self?.updatePasteTarget(controller, isInside: isInside)
         }
@@ -877,6 +890,7 @@ final class ShelfWindowManager {
         store.focusShelfOnShow = settings.focusShelfOnShow
         store.instantActionsEnabled = settings.instantActionsEnabled
         store.showQuickActionBar = settings.showQuickActionBar
+        store.showsFileTypeLabel = settings.showsFileTypeLabel
         store.hiddenShelfMenuOptions = settings.hiddenShelfMenuOptions
         store.enabledActions = settings.enabledActions
         store.customActions = settings.customActions

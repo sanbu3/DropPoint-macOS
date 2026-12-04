@@ -55,9 +55,9 @@ final class ReleaseRegressionTests: XCTestCase {
     }
 
     func testReleasingLeftCommandDoesNotLeaveAPhantomChord() throws {
-        let monitor = DoubleCommandMonitor()
+        let monitor = ModifierPairMonitor()
         var triggers = 0
-        monitor.onTrigger = { triggers += 1 }
+        monitor.onTrigger = { _ in triggers += 1 }
         let start = Date(timeIntervalSince1970: 100)
         func send(_ keyCode: UInt16, _ rawFlags: UInt, _ time: TimeInterval) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(
@@ -133,4 +133,96 @@ final class ReleaseRegressionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
     }
 
+}
+
+
+@MainActor
+final class MarqueeFileNameTests: XCTestCase {
+    func testTravelOnlyExistsWhenTheNameOverflowsAndMovesSeamlessly() throws {
+        XCTAssertNil(MarqueeMotion.travel(forTextWidth: 80, availableWidth: 81))
+        XCTAssertNil(MarqueeMotion.travel(forTextWidth: 83, availableWidth: 81))
+        let travel = try XCTUnwrap(MarqueeMotion.travel(forTextWidth: 200, availableWidth: 81))
+        XCTAssertEqual(travel, 224, accuracy: 0.001) // one text width plus the gap
+        let duration = MarqueeMotion.duration(forTravel: travel)
+        XCTAssertGreaterThan(duration, 0)
+        // Constant speed: twice the distance takes twice as long, so the
+        // two-copy strip can loop without any pause or rewind.
+        XCTAssertEqual(MarqueeMotion.duration(forTravel: travel * 2), duration * 2, accuracy: 0.001)
+    }
+
+    func testLabelShowsTheFullNameAndStaysClickThrough() throws {
+        let view = MarqueeLabelHostView()
+        view.configure(text: "截屏 2026-12-04 19.39.12 这是一个很长的截图文件名.png",
+                       width: 81, color: .labelColor, reduceMotion: false)
+        XCTAssertNil(view.hitTest(NSPoint(x: 4, y: 4)),
+                     "the scroll label must not intercept shelf clicks")
+        let strip = try XCTUnwrap(view.subviews.first)
+        let label = try XCTUnwrap(strip.subviews.first as? NSTextField)
+        XCTAssertEqual(label.stringValue, "截屏 2026-12-04 19.39.12 这是一个很长的截图文件名.png")
+    }
+}
+
+@MainActor
+final class ShelfItemRenameTests: XCTestCase {
+    private static let png = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )!
+
+    private func makeStore() throws -> (store: ShelfStore, dir: URL, item: ShelfItem) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("droppoint-rename-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("old.png")
+        try Self.png.write(to: url)
+        let store = ShelfStore()
+        let item = try XCTUnwrap(ShelfItem.make(url: url))
+        store.items = [item]
+        return (store, dir, item)
+    }
+
+    func testRenameMovesTheOriginalFileAndUpdatesTheItem() throws {
+        let (store, dir, item) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let renamed = try store.rename(item, to: "new.png")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("new.png").path))
+        XCTAssertEqual(renamed.name, "new.png")
+        XCTAssertEqual(store.items.map(\.name), ["new.png"])
+        XCTAssertEqual(store.selectedIDs, [renamed.id])
+    }
+
+    func testRenameRejectsExistingNameAndPathSeparators() throws {
+        let (store, dir, item) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data().write(to: dir.appendingPathComponent("taken.png"))
+        XCTAssertThrowsError(try store.rename(item, to: "taken.png")) { error in
+            guard case ShelfItemRenameError.alreadyExists = error else {
+                return XCTFail("unexpected error: \(error)")
+            }
+        }
+        XCTAssertThrowsError(try store.rename(item, to: "bad/name.png")) { error in
+            guard case ShelfItemRenameError.containsSlash = error else {
+                return XCTFail("unexpected error: \(error)")
+            }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.url.path))
+    }
+}
+
+@MainActor
+final class FileTypeLabelSettingTests: XCTestCase {
+    func testFileTypeLabelIsHiddenByDefaultAndPersistsWhenEnabled() throws {
+        let suite = "droppoint-file-type-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.showsFileTypeLabel)
+        XCTAssertFalse(ShelfStore().showsFileTypeLabel)
+
+        var draft = SettingsDraft(settings)
+        draft.showsFileTypeLabel = true
+        settings.apply(draft)
+        XCTAssertTrue(settings.showsFileTypeLabel)
+        XCTAssertTrue(AppSettings(defaults: defaults).showsFileTypeLabel)
+    }
 }

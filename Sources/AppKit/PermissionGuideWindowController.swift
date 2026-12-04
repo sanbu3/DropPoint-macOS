@@ -10,36 +10,24 @@ private final class PermissionGuidePanel: NSPanel {
 final class PermissionGuideWindowController: NSWindowController, NSWindowDelegate {
     private let permission: InputMonitoringPermissionService
     private let onClose: () -> Void
-    private let onAuthorizationCompleted: () -> Void
     private let presentation = PermissionGuidePresentation()
     private let now: () -> TimeInterval
     private let openSettings: () -> Void
-    private let closeSettings: (pid_t?) -> Void
     private var pollTask: Task<Void, Never>?
     private var shownAt: TimeInterval = 0
     private var missingSince: TimeInterval?
     private var completedAt: TimeInterval?
-    private var settingsPID: pid_t?
     private var hasClosed = false
     private var closeRequested = false
 
     init(permission: InputMonitoringPermissionService,
-         onAuthorizationCompleted: @escaping () -> Void = {},
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          openSettings: (() -> Void)? = nil,
-         closeSettings: ((pid_t?) -> Void)? = nil,
          onClose: @escaping () -> Void) {
         self.permission = permission
         self.onClose = onClose
-        self.onAuthorizationCompleted = onAuthorizationCompleted
         self.now = now
         self.openSettings = openSettings ?? { permission.openSystemSettings() }
-        self.closeSettings = closeSettings ?? { pid in
-            guard let pid, let app = NSRunningApplication(processIdentifier: pid),
-                  app.bundleIdentifier == "com.apple.systempreferences" else { return }
-            let accepted = app.terminate()
-            AppDiagnostics.record("permission-settings-close-requested", category: "Permission", fields: ["accepted": String(accepted)])
-        }
         let panel = PermissionGuidePanel(contentRect: NSRect(x: 0, y: 0, width: 468, height: PermissionGuideGeometry.height),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -54,6 +42,7 @@ final class PermissionGuideWindowController: NSWindowController, NSWindowDelegat
         panel.title = "DropPoint 输入监控"
         super.init(window: panel)
         let hosting = NSHostingView(rootView: PermissionGuideView(presentation: presentation,
+            onRevealApplication: { permission.revealRunningApplication() },
             onClose: { [weak self] in self?.closeRequested = true }))
         hosting.focusRingType = .none
         hosting.sizingOptions = []
@@ -68,7 +57,7 @@ final class PermissionGuideWindowController: NSWindowController, NSWindowDelegat
     required init?(coder: NSCoder) { nil }
 
     func show() {
-        guard !hasClosed else { return }
+        guard !hasClosed, pollTask == nil else { return }
         shownAt = now()
         missingSince = nil
         permission.refresh()
@@ -76,7 +65,7 @@ final class PermissionGuideWindowController: NSWindowController, NSWindowDelegat
         AppDiagnostics.record("permission-guide-shown", category: "Permission", fields: ["state": String(describing: permission.state)])
         updatePosition(now: shownAt)
         tick()
-        pollTask?.cancel()
+        guard !hasClosed else { return }
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { break }
@@ -99,10 +88,7 @@ final class PermissionGuideWindowController: NSWindowController, NSWindowDelegat
                 AppDiagnostics.record("permission-guide-grant-confirmed", category: "Permission", fields: ["state": String(describing: permission.state)])
             }
             if now - (completedAt ?? now) >= 0.7 {
-                let pid = settingsPID
                 close()
-                onAuthorizationCompleted()
-                closeSettings(pid)
             }
             return
         }
@@ -138,7 +124,6 @@ final class PermissionGuideWindowController: NSWindowController, NSWindowDelegat
                   (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.width > 400, rect.height > 300 else { continue }
-            settingsPID = app.processIdentifier
             return NSRect(x: rect.minX, y: mainTop - rect.maxY, width: rect.width, height: rect.height)
         }
         return nil

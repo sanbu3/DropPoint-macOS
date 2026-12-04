@@ -1372,6 +1372,7 @@ final class InteractionSafetyTests: XCTestCase {
         XCTAssertEqual(menu.items.map(\.title), [
             "在 Finder 中显示", "打开文件", "快速查看", "重命名项目…", "打开方式", "",
             "邮件", "", "复制路径", "", "压缩为 ZIP", "", "自定义操作", "",
+            "删除文件", "",
             "重命名文件架…", "文件架颜色", "固定文件架", "",
             "清空文件架", "隐藏文件架"
         ])
@@ -1389,6 +1390,7 @@ final class InteractionSafetyTests: XCTestCase {
         store.instantActionsEnabled = false
         store.isExpanded = false
         XCTAssertEqual(ShelfContextMenuFactory.make(for: store).items.map(\.title), [
+            "删除文件", "",
             "重命名文件架…", "文件架颜色", "固定文件架", "",
             "清空文件架", "隐藏文件架"
         ])
@@ -1668,15 +1670,15 @@ final class ShelfCommandAndCollectionTests: XCTestCase {
     }
 
     func testDoubleCommandChordTriggersOncePerHoldAndHonorsCooldown() {
-        var chord = DoubleCommandChordState()
+        var chord = ModifierPairChordState()
         let start = Date(timeIntervalSinceReferenceDate: 100)
-        XCTAssertFalse(chord.update(leftCommand: true, rightCommand: false, timestamp: start))
-        XCTAssertTrue(chord.update(leftCommand: true, rightCommand: true, timestamp: start))
-        XCTAssertFalse(chord.update(leftCommand: true, rightCommand: true, timestamp: start.addingTimeInterval(0.2)))
-        XCTAssertFalse(chord.update(leftCommand: false, rightCommand: true, timestamp: start.addingTimeInterval(0.3)))
-        XCTAssertFalse(chord.update(leftCommand: true, rightCommand: true, timestamp: start.addingTimeInterval(0.4)))
-        XCTAssertFalse(chord.update(leftCommand: false, rightCommand: false, timestamp: start.addingTimeInterval(0.9)))
-        XCTAssertTrue(chord.update(leftCommand: true, rightCommand: true, timestamp: start.addingTimeInterval(1.0)))
+        XCTAssertFalse(chord.update(left: true, right: false, timestamp: start))
+        XCTAssertTrue(chord.update(left: true, right: true, timestamp: start))
+        XCTAssertFalse(chord.update(left: true, right: true, timestamp: start.addingTimeInterval(0.2)))
+        XCTAssertFalse(chord.update(left: false, right: true, timestamp: start.addingTimeInterval(0.3)))
+        XCTAssertFalse(chord.update(left: true, right: true, timestamp: start.addingTimeInterval(0.4)))
+        XCTAssertFalse(chord.update(left: false, right: false, timestamp: start.addingTimeInterval(0.9)))
+        XCTAssertTrue(chord.update(left: true, right: true, timestamp: start.addingTimeInterval(1.0)))
     }
 }
 

@@ -19,11 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBar: StatusBarController!
     private var hotKeys: GlobalHotKeyMonitor!
     private var dragMonitor: ExternalFileDragMonitor!
-    private var doubleCommandMonitor: DoubleCommandMonitor!
+    private var modifierPairMonitor: ModifierPairMonitor!
     private var directoryWatcher: DirectoryWatcher!
     private var screenshotWatcher: DirectoryWatcher!
     private var pendingOpenURLs: [URL] = []
     private var openBatchWorkItem: DispatchWorkItem?
+    private var pendingShelfCommands: [UUID] = []
     private let diagnosticsWatchdog = MainRunLoopWatchdog()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,7 +59,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.dragMonitor.modifierActivationEnabled = self.settings.modifierActivationEnabled
             self.dragMonitor.activationModifier = self.settings.activationModifier
             self.dragMonitor.sensitivity = self.settings.shakeSensitivity
-            self.doubleCommandMonitor.isEnabled = self.settings.doubleCommandScreenshotEnabled
             self.directoryWatcher.fileCategory = self.settings.watchedFileCategory
             self.updateAutomaticCollectionWatchPaths()
             NSApp.setActivationPolicy(self.settings.showInDock ? .regular : .accessory)
@@ -92,9 +92,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         manager.onPasteHoverAvailabilityChanged = { [weak self] available in
             self?.hotKeys.setHoveredShelfShortcutsEnabled(available)
         }
-        hotKeys.start(shortcut: settings.shelfShortcut)
+        hotKeys.onRecordShortcut = { [weak self] shortcut in
+            guard NSApp.keyWindow?.title == "DropPoint 设置",
+                  let record = self?.settings.recordRegisteredShortcut else { return false }
+            record(shortcut)
+            return true
+        }
+        hotKeys.onScreenshotShortcut = { [weak self] in
+            self?.manager.captureNearestWindowToShelf(showPermissionSettings: false)
+        }
+        hotKeys.start(shortcut: settings.shelfShortcut, screenshotShortcut: settings.screenshotShortcut)
         settings.registerShelfShortcut = { [weak self] shortcut in
-            self?.hotKeys.setMainShortcut(shortcut) == 0
+            guard let self else { return "快捷键服务不可用。" }
+            let status = self.hotKeys.setMainShortcut(shortcut)
+            return status == 0 ? nil : GlobalHotKeyMonitor.registrationFailure(status)
+        }
+        settings.registerScreenshotShortcut = { [weak self] shortcut in
+            guard let self else { return "快捷键服务不可用。" }
+            let status = self.hotKeys.setScreenshotShortcut(shortcut)
+            return status == 0 ? nil : GlobalHotKeyMonitor.registrationFailure(status)
         }
         if let errorMessage = hotKeys.registrationErrorMessage,
            ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
@@ -120,13 +136,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         dragMonitor.start()
 
-        doubleCommandMonitor = DoubleCommandMonitor()
-        doubleCommandMonitor.isEnabled = settings.doubleCommandScreenshotEnabled
-        doubleCommandMonitor.onTrigger = { [weak self] in
-            AppDiagnostics.record("capture-triggered", category: "Capture", fields: ["source": "both-command-keys"])
-            self?.manager.captureNearestWindowToShelf()
+        modifierPairMonitor = ModifierPairMonitor()
+        modifierPairMonitor.onTrigger = { [weak self] pair in
+            guard let self else { return }
+            let shortcut = ShelfShortcut(pair: pair)
+            if self.hotKeys.onRecordShortcut?(shortcut) == true { return }
+            if shortcut.matches(self.settings.shelfShortcut) {
+                self.hotKeys.onMainShortcut?()
+            } else if shortcut.matches(self.settings.effectiveScreenshotShortcut) {
+                self.hotKeys.onScreenshotShortcut?()
+            }
         }
-        doubleCommandMonitor.start()
+        modifierPairMonitor.start()
 
         directoryWatcher = DirectoryWatcher()
         directoryWatcher.onError = { message in NSLog("DropPoint: %@", message) }
@@ -152,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.screenshotWatcher.setIgnoringChangesFromInternalDrag(active)
         }
 
+        let shouldSpawnOnLaunch = settings.spawnOnLaunch && !CommandLine.arguments.contains(ShelfCommand.launchArgument)
         #if DEBUG
         let demoURLs = ProcessInfo.processInfo.environment["DROPPOINT_DEMO_FILES"]?
             .split(separator: ":")
@@ -171,9 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 demoShelf.store.selectedIDs = Set(demoShelf.store.items.prefix(count).map(\.id))
             }
         }
-        else if settings.spawnOnLaunch { manager.spawn() }
+        else if shouldSpawnOnLaunch { manager.spawn() }
         #else
-        if settings.spawnOnLaunch { manager.spawn() }
+        if shouldSpawnOnLaunch { manager.spawn() }
         #endif
 
         #if DEBUG
@@ -189,13 +211,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         #endif
+        for id in pendingShelfCommands { runShelfCommand(id) }
+        pendingShelfCommands.removeAll()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         AppDiagnostics.record("application-terminate-normal")
         diagnosticsWatchdog.stop()
         hotKeys?.stop()
-        doubleCommandMonitor?.stop()
+        modifierPairMonitor?.stop()
         dragMonitor?.stop()
         directoryWatcher?.stop()
         screenshotWatcher?.stop()
@@ -251,8 +275,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         AppDiagnostics.record("application-open-files", fields: ["count": String(urls.count)])
+        for id in urls.compactMap(ShelfCommand.requestID(from:)) {
+            if manager == nil {
+                pendingShelfCommands.append(id)
+            } else {
+                runShelfCommand(id)
+            }
+        }
         enqueueOpenURLs(urls)
         application.reply(toOpenOrPrint: .success)
+    }
+
+    private func runShelfCommand(_ id: UUID) {
+        guard let manager else { return }
+        Task { await ShelfCommand.receive(id, using: manager) }
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {

@@ -264,11 +264,13 @@ private struct ExpandedFileTile: View {
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, minHeight: 27, alignment: .top)
 
-                    Text(item.typeLabel)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .tracking(0.35)
-                        .foregroundStyle(selected ? palette.accent : palette.fileType)
-                        .lineLimit(1)
+                    if store.showsFileTypeLabel {
+                        Text(item.typeLabel)
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .tracking(0.35)
+                            .foregroundStyle(selected ? palette.accent : palette.fileType)
+                            .lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, 7)
                 .padding(.top, 9)
@@ -298,7 +300,11 @@ private struct ExpandedFileTile: View {
         .dropPointHelp(item.name)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.name)
-        .accessibilityValue(selected ? "已选择，\(item.typeLabel)" : item.typeLabel)
+        .accessibilityValue(
+            store.showsFileTypeLabel
+                ? (selected ? "已选择，\(item.typeLabel)" : item.typeLabel)
+                : (selected ? "已选择" : "")
+        )
     }
 
     private var tileBackground: Color {

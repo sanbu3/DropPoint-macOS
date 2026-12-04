@@ -4,6 +4,36 @@ import XCTest
 
 @MainActor
 final class PermissionGuideTests: XCTestCase {
+    func testInputMonitoringRequestsCurrentApplicationOnceAndTrustsPreflight() {
+        var granted = false
+        var requests = 0
+        var settingsOpens = 0
+        let permission = InputMonitoringPermissionService(
+            preflight: { granted },
+            request: {
+                requests += 1
+                return true
+            },
+            openSettingsOverride: { settingsOpens += 1 })
+        permission.performPrimaryAction()
+        XCTAssertEqual(permission.state, .notGranted)
+        permission.performPrimaryAction()
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(settingsOpens, 1)
+        granted = true
+        permission.refresh()
+        XCTAssertEqual(permission.state, .requiresRelaunch)
+    }
+
+    func testRejectedDropShowsManualRecovery() {
+        let model = PermissionGuidePresentation()
+        model.beginDrag()
+        model.endDrag(accepted: false, now: 0)
+        model.refresh(permission: .notGranted, now: 1)
+        XCTAssertEqual(model.phase, .rejected)
+        XCTAssertFalse(model.hasConfirmedGrant)
+    }
+
     func testScreenRecordingReportsPendingRelaunchAndRevocation() {
         var granted = false
         let permission = ScreenRecordingPermissionService(preflight: { granted })
@@ -49,26 +79,26 @@ final class PermissionGuideTests: XCTestCase {
         model.refresh(permission: .notGranted, now: 11)
         XCTAssertFalse(model.hasConfirmedGrant)
     }
-    func testGrantAfterLaunchClosesGuideAndBothSettingsExactlyOnce() {
+    func testGuideOpensSettingsOnceAndClosesAfterConfirmedGrant() async {
         var allowed = false
         var time: TimeInterval = 0
-        var appSettingsClosed = 0
-        var systemSettingsClosed = 0
+        var settingsOpened = 0
+        var guideClosed = 0
         let permission = InputMonitoringPermissionService(preflight: { allowed })
-        let guide = PermissionGuideWindowController(permission: permission,
-            onAuthorizationCompleted: { appSettingsClosed += 1 }, now: { time },
-            openSettings: {}, closeSettings: { _ in systemSettingsClosed += 1 }, onClose: {})
+        let guide = PermissionGuideWindowController(permission: permission, now: { time },
+            openSettings: { settingsOpened += 1 }, onClose: { guideClosed += 1 })
         guide.show()
-        XCTAssertEqual(appSettingsClosed, 0)
+        guide.show()
+        XCTAssertEqual(settingsOpened, 1)
         allowed = true
         time = 1
         guide.tick()
         XCTAssertEqual(permission.state, .requiresRelaunch)
-        XCTAssertEqual(systemSettingsClosed, 0, "show confirmation before closing")
+        XCTAssertEqual(guideClosed, 0, "show confirmation before closing")
         time = 2
         guide.tick()
         guide.tick()
-        XCTAssertEqual(appSettingsClosed, 1)
-        XCTAssertEqual(systemSettingsClosed, 1)
+        await Task.yield()
+        XCTAssertEqual(guideClosed, 1)
     }
 }

@@ -207,7 +207,15 @@ final class AppSettings {
     var spawnOnLaunch: Bool { didSet { persistPropertyChange() } }
     var alwaysOnTop: Bool { didSet { persistPropertyChange() } }
     var shelfPosition: ShelfPosition { didSet { persistPropertyChange() } }
-    @ObservationIgnored var registerShelfShortcut: ((ShelfShortcut) -> Bool)?
+    @ObservationIgnored var recordRegisteredShortcut: ((ShelfShortcut) -> Void)?
+    @ObservationIgnored var registerShelfShortcut: ((ShelfShortcut) -> String?)?
+    @ObservationIgnored var registerScreenshotShortcut: ((ShelfShortcut?) -> String?)?
+    var screenshotShortcut: ShelfShortcut? { didSet { persistPropertyChange() } }
+    var effectiveScreenshotShortcut: ShelfShortcut? {
+        if let screenshotShortcut { return screenshotShortcut }
+        let standard = ShelfShortcut(pair: .command)
+        return doubleCommandScreenshotEnabled && !standard.matches(shelfShortcut) ? standard : nil
+    }
     var shelfShortcut: ShelfShortcut { didSet { persistPropertyChange() } }
     var shortcutAction: ShortcutAction { didSet { persistPropertyChange() } }
     var shakeActivationEnabled: Bool { didSet { persistPropertyChange() } }
@@ -229,6 +237,7 @@ final class AppSettings {
     var showMenuBarIcon: Bool { didSet { persistPropertyChange() } }
     var showInDock: Bool { didSet { persistPropertyChange() } }
     var showQuickActionBar: Bool { didSet { persistPropertyChange() } }
+    var showsFileTypeLabel: Bool { didSet { persistPropertyChange() } }
     var doubleCommandScreenshotEnabled: Bool { didSet { persistPropertyChange() } }
     var instantActionsEnabled: Bool { didSet { persistPropertyChange() } }
     var pinnedShelves: [PinnedShelf] { didSet { persistCollections() } }
@@ -251,6 +260,8 @@ final class AppSettings {
         ) ?? .cursor
         shelfShortcut = defaults.data(forKey: Keys.shelfShortcut)
             .flatMap { try? JSONDecoder().decode(ShelfShortcut.self, from: $0) } ?? .standard
+        screenshotShortcut = defaults.data(forKey: Keys.screenshotShortcut)
+            .flatMap { try? JSONDecoder().decode(ShelfShortcut.self, from: $0) }
         shortcutAction = ShortcutAction(
             rawValue: defaults.string(forKey: Keys.shortcutAction) ?? "spawn"
         ) ?? .spawn
@@ -285,6 +296,7 @@ final class AppSettings {
         showMenuBarIcon = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
         showInDock = defaults.object(forKey: Keys.showInDock) as? Bool ?? true
         showQuickActionBar = defaults.object(forKey: Keys.showQuickActionBar) as? Bool ?? true
+        showsFileTypeLabel = defaults.object(forKey: Keys.showsFileTypeLabel) as? Bool ?? false
         doubleCommandScreenshotEnabled = defaults.object(forKey: Keys.doubleCommandScreenshotEnabled) as? Bool ?? true
         instantActionsEnabled = defaults.object(forKey: Keys.instantActionsEnabled) as? Bool ?? true
         if let data = defaults.data(forKey: Keys.pinnedShelves),
@@ -380,6 +392,7 @@ final class AppSettings {
         showMenuBarIcon = draft.showMenuBarIcon
         showInDock = draft.showInDock
         showQuickActionBar = draft.showQuickActionBar
+        showsFileTypeLabel = draft.showsFileTypeLabel
         doubleCommandScreenshotEnabled = draft.doubleCommandScreenshotEnabled
         instantActionsEnabled = draft.instantActionsEnabled
         hiddenShelfMenuOptions = draft.hiddenShelfMenuOptions
@@ -409,6 +422,7 @@ final class AppSettings {
         defaults.set(alwaysOnTop, forKey: Keys.alwaysOnTop)
         defaults.set(shelfPosition.rawValue, forKey: Keys.shelfPosition)
         defaults.set(try? JSONEncoder().encode(shelfShortcut), forKey: Keys.shelfShortcut)
+        defaults.set(screenshotShortcut.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.screenshotShortcut)
         defaults.set(shortcutAction.rawValue, forKey: Keys.shortcutAction)
         defaults.set(shakeActivationEnabled, forKey: Keys.shakeActivationEnabled)
         defaults.set(shakeSensitivity.rawValue, forKey: Keys.shakeSensitivity)
@@ -426,6 +440,7 @@ final class AppSettings {
         defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon)
         defaults.set(showInDock, forKey: Keys.showInDock)
         defaults.set(showQuickActionBar, forKey: Keys.showQuickActionBar)
+        defaults.set(showsFileTypeLabel, forKey: Keys.showsFileTypeLabel)
         defaults.set(doubleCommandScreenshotEnabled, forKey: Keys.doubleCommandScreenshotEnabled)
         defaults.set(instantActionsEnabled, forKey: Keys.instantActionsEnabled)
         defaults.set(hiddenShelfMenuOptions.map(\.rawValue).sorted(), forKey: Keys.hiddenShelfMenuOptions)
@@ -444,6 +459,7 @@ final class AppSettings {
         static let alwaysOnTop = "alwaysOnTop"
         static let shelfPosition = "shelfPosition"
         static let shelfShortcut = "shelfShortcut"
+        static let screenshotShortcut = "screenshotShortcut"
         static let shortcutAction = "shortcutAction"
         static let shakeActivationEnabled = "shakeActivationEnabled"
         static let shakeSensitivity = "shakeSensitivity"
@@ -463,6 +479,7 @@ final class AppSettings {
         static let showMenuBarIcon = "showMenuBarIcon"
         static let showInDock = "showInDock"
         static let showQuickActionBar = "showQuickActionBar"
+        static let showsFileTypeLabel = "showsFileTypeLabel"
         static let doubleCommandScreenshotEnabled = "doubleCommandScreenshotEnabled"
         static let pinnedShelves = "pinnedShelves"
         static let recentShelves = "recentShelves"
@@ -503,6 +520,7 @@ struct SettingsDraft: Equatable {
     var showMenuBarIcon: Bool
     var showInDock: Bool
     var showQuickActionBar: Bool
+    var showsFileTypeLabel: Bool
     var doubleCommandScreenshotEnabled: Bool
     var instantActionsEnabled: Bool
     var hiddenShelfMenuOptions: Set<ShelfMenuOption>
@@ -536,6 +554,7 @@ struct SettingsDraft: Equatable {
         showMenuBarIcon = settings.showMenuBarIcon
         showInDock = settings.showInDock
         showQuickActionBar = settings.showQuickActionBar
+        showsFileTypeLabel = settings.showsFileTypeLabel
         doubleCommandScreenshotEnabled = settings.doubleCommandScreenshotEnabled
         instantActionsEnabled = settings.instantActionsEnabled
         hiddenShelfMenuOptions = settings.hiddenShelfMenuOptions

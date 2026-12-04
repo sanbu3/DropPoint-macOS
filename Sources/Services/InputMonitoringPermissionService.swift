@@ -11,6 +11,9 @@ final class InputMonitoringPermissionService {
     var onWillRelaunch: (() -> Void)?
 
     @ObservationIgnored private let preflight: () -> Bool
+    @ObservationIgnored private let request: () -> Bool
+    @ObservationIgnored private let openSettingsOverride: (() -> Void)?
+    private var didRequestAccess = false
     private let wasGrantedAtLaunch: Bool
     private(set) var state: State {
         didSet {
@@ -18,7 +21,11 @@ final class InputMonitoringPermissionService {
         }
     }
 
-    init(preflight: @escaping () -> Bool = { CGPreflightListenEventAccess() }) {
+    init(preflight: @escaping () -> Bool = { CGPreflightListenEventAccess() },
+         request: @escaping () -> Bool = { CGRequestListenEventAccess() },
+         openSettingsOverride: (() -> Void)? = nil) {
+        self.request = request
+        self.openSettingsOverride = openSettingsOverride
         self.preflight = preflight
         let granted = preflight()
         wasGrantedAtLaunch = granted
@@ -33,14 +40,31 @@ final class InputMonitoringPermissionService {
         state = wasGrantedAtLaunch ? .active : .requiresRelaunch
     }
 
-    func requestAccess() {
-        if !CGRequestListenEventAccess() {
+    private func requestAccess() {
+        guard !didRequestAccess else {
             openSystemSettings()
+            return
         }
+        didRequestAccess = true
+        _ = request()
         refresh()
     }
 
+    func showManualGuide() {
+        refresh()
+        guard state == .notGranted else { return }
+        if let onShowGuide { onShowGuide() } else { openSystemSettings() }
+    }
+
+    func revealRunningApplication() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
     func openSystemSettings() {
+        if let openSettingsOverride {
+            openSettingsOverride()
+            return
+        }
         AppDiagnostics.record("input-monitoring-open-settings", category: "Permission")
         let candidates = [
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
@@ -69,16 +93,17 @@ final class InputMonitoringPermissionService {
 
     var buttonTitle: String {
         switch state {
-        case .notGranted: "启用…"
+        case .notGranted: "授权…"
         case .requiresRelaunch: "重新启动"
         case .active: "管理…"
         }
     }
 
     func performPrimaryAction() {
+        refresh()
         switch state {
         case .notGranted:
-            if let onShowGuide { onShowGuide() } else { requestAccess() }
+            requestAccess()
         case .requiresRelaunch: relaunch()
         case .active: openSystemSettings()
         }

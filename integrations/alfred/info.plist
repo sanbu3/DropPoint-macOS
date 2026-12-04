@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>bundleid</key>
+	<string>io.github.sanbu3.droppoint.alfred</string>
+	<key>category</key>
+	<string>Tools</string>
+	<key>name</key>
+	<string>DropPoint 文件上架</string>
+	<key>description</key>
+	<string>从 Alfred 通用操作将文件送到新的 DropPoint 文件架。</string>
+	<key>version</key>
+	<string>1.0.0</string>
+	<key>readme</key>
+	<string>在 Alfred 中选中文件后按右方向键，选择「添加到 DropPoint 文件架」。支持单个或多个本地文件、文件夹及应用包。每次创建一个新文件架。</string>
+	<key>objects</key>
+	<array>
+		<dict>
+			<key>uid</key>
+			<string>DA6267DA-C757-462D-BB10-EC70AF570DBC</string>
+			<key>type</key>
+			<string>alfred.workflow.trigger.action</string>
+			<key>version</key>
+			<integer>1</integer>
+			<key>config</key>
+			<dict>
+				<key>acceptsmulti</key>
+				<true/>
+				<key>name</key>
+				<string>添加到 DropPoint 文件架</string>
+				<key>filetypes</key>
+				<array/>
+			</dict>
+		</dict>
+		<dict>
+			<key>uid</key>
+			<string>23BE5C32-5AF1-4F17-8E62-1A743B910B1B</string>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>version</key>
+			<integer>1</integer>
+			<key>config</key>
+			<dict>
+				<key>concurrently</key>
+				<false/>
+				<key>escaping</key>
+				<integer>0</integer>
+				<key>script</key>
+				<string>cli="/Applications/DropPoint.app/Contents/Resources/droppoint"
+if [ ! -x "$cli" ]; then
+    /usr/bin/osascript -e 'display notification "请安装带有上架命令的 DropPoint。" with title "DropPoint 上架失败"'
+    exit 1
+fi
+if ! "$cli" add --new -- "$@"; then
+    /usr/bin/osascript -e 'display notification "部分或全部文件无法上架。可在 Alfred 工作流调试器查看详情。" with title "DropPoint"'
+    exit 1
+fi
+</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+			</dict>
+		</dict>
+	</array>
+	<key>connections</key>
+	<dict>
+		<key>DA6267DA-C757-462D-BB10-EC70AF570DBC</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>23BE5C32-5AF1-4F17-8E62-1A743B910B1B</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+		</array>
+	</dict>
+	<key>uidata</key>
+	<dict>
+		<key>DA6267DA-C757-462D-BB10-EC70AF570DBC</key>
+		<dict>
+			<key>xpos</key>
+			<integer>50</integer>
+			<key>ypos</key>
+			<integer>50</integer>
+		</dict>
+		<key>23BE5C32-5AF1-4F17-8E62-1A743B910B1B</key>
+		<dict>
+			<key>xpos</key>
+			<integer>270</integer>
+			<key>ypos</key>
+			<integer>50</integer>
+		</dict>
+	</dict>
+</dict>
+</plist>

@@ -8,6 +8,7 @@ final class ScreenRecordingPermissionService {
     typealias State = SystemPermissionState
 
     var onWillRelaunch: (() -> Void)?
+    @ObservationIgnored private var didRequestAccess = false
 
     @ObservationIgnored private let preflight: () -> Bool
     private let wasGrantedAtLaunch: Bool
@@ -32,7 +33,12 @@ final class ScreenRecordingPermissionService {
         state = wasGrantedAtLaunch ? .active : .requiresRelaunch
     }
 
-    func requestAccess() {
+    private func requestAccess() {
+        guard !didRequestAccess else {
+            openSystemSettings()
+            return
+        }
+        didRequestAccess = true
         _ = CGRequestScreenCaptureAccess()
         refresh()
     }
@@ -49,6 +55,7 @@ final class ScreenRecordingPermissionService {
     }
 
     func performPrimaryAction() {
+        refresh()
         switch state {
         case .notGranted: requestAccess()
         case .requiresRelaunch: relaunch()
@@ -63,7 +70,7 @@ final class ScreenRecordingPermissionService {
     var detail: String {
         switch state {
         case .notGranted:
-            "用于双 Command 截图。授权后，DropPoint 只会截取你触发命令时附近的窗口。"
+            "启用屏幕录制后，可用双 Command 截取最近的窗口。未授权时，截图快捷键暂停，文件上架仍可使用。"
         case .requiresRelaunch:
             "系统已记录权限。重新启动 DropPoint 后才能截取窗口。"
         case .active:

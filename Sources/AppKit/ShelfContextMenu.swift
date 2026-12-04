@@ -66,6 +66,28 @@ enum ShelfContextMenuFactory {
             appendGroup(enabled.filter { $0 == .trash }.map(actionItem))
         }
 
+        // Deleting is a core file operation, not an optional quick action: keep
+        // it available even when the configurable action list omits `trash`.
+        if hasSelection, !(store.instantActionsEnabled && store.enabledActions.contains(.trash)) {
+            let delete = item(title: "删除文件", symbol: "trash",
+                              selector: #selector(ShelfContextMenuHandler.deleteSelectedFiles), handler: handler)
+            delete.toolTip = "移到废纸篓，可从废纸篓恢复"
+            appendGroup([delete])
+        }
+
+        if isContextMenu, hasSelection, store.selectedItems.count == 1,
+           let url = store.selectedItems.first?.url,
+           let application = InstalledApplication.removable(at: url) {
+            let uninstall = item(title: "卸载应用…", symbol: "trash",
+                                 selector: #selector(ShelfContextMenuHandler.uninstallApplication(_:)), handler: handler)
+            uninstall.representedObject = url
+            uninstall.isEnabled = !application.isRunning
+            uninstall.toolTip = application.isRunning
+                ? "请先退出应用后再卸载"
+                : "将应用及可选的关联文件移到废纸篓"
+            appendGroup([uninstall])
+        }
+
         let renameShelf = item(title: "重命名文件架…", symbol: "pencil",
                                selector: #selector(ShelfContextMenuHandler.renameShelf), handler: handler)
         let colors = NSMenuItem(title: "文件架颜色", action: nil, keyEquivalent: "")
@@ -231,6 +253,18 @@ private final class ShelfContextMenuHandler: NSObject {
         store.perform(action)
     }
 
+    @objc func uninstallApplication(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        Task { @MainActor [weak store] in
+            guard let store, !store.isClosed else { return }
+            await ApplicationUninstaller.review(url) { [weak store] recycled in
+                guard let store, !store.isClosed else { return }
+                store.remove(items: recycled)
+            }
+        }
+    }
+
+    @objc func deleteSelectedFiles() { store.perform(.trash) }
     @objc func removeSelection() { store.removeSelected() }
     @objc func previewFiles() { _ = store.previewSelection() }
     @objc func clearShelf() { store.clear() }

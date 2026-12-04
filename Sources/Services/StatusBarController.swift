@@ -46,11 +46,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func rebuildMenu() {
         menu.removeAllItems()
         let newShelf = item(
-            "新建文件架",
+            settings.shortcutAction == .spawn ? "新建文件架（\(settings.shelfShortcut.label)）" : "新建文件架",
             action: #selector(newShelf)
         )
         menu.addItem(newShelf)
-        let captureTitle = settings.doubleCommandScreenshotEnabled ? "截取最近窗口（左右 ⌘）" : "截取最近窗口"
+        let shortcut = settings.effectiveScreenshotShortcut?.label
+        let captureTitle = shortcut.map { "截取最近窗口（\($0)）" } ?? "截取最近窗口"
         menu.addItem(item(captureTitle, action: #selector(captureWindow)))
         let clipboard = item(
             "从剪贴板创建文件架",

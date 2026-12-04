@@ -25,18 +25,19 @@ xcodebuild -project DropPointNative.xcodeproj -scheme DropPointNative \
 
 ```bash
 python3 scripts/verify-release.py --stamp .build/Release/Build/Products/Release/DropPoint.app
-codesign --force --deep --sign - .build/Release/Build/Products/Release/DropPoint.app
-codesign --verify --deep --strict .build/Release/Build/Products/Release/DropPoint.app
+scripts/sign-local-release.sh .build/Release/Build/Products/Release/DropPoint.app
 ```
 
-安装前备份旧应用到构建目录，退出旧进程，在暂存位置校验新版签名后再替换 `/Applications/DropPoint.app`。在这台 Mac 上安装新版本供授权回归测试时，退出 DropPoint 后执行 `tccutil reset All io.github.sanbu3.droppoint.macos`，再启动新版并通过系统设置重新授权。安装后比较整个应用内容，并核对实际运行的可执行文件路径，防止启动另一份旧构建。
+本机签名脚本沿用当前已安装版本的 Apple 签名身份。首次签名时可通过 `DROPPOINT_SIGNING_IDENTITY` 指定有效证书身份。
+
+退出旧版后，运行 `scripts/install-local-update.sh /path/to/DropPoint.app`。安装前会验证新版是否满足旧版的签名要求。检查失败时中止更新，现有安装继续可用。旧版备份保存为 `~/Library/Application Support/DropPoint/Update Backups` 下的 ZIP。只检查而不安装可加 `--check`。迁移签名身份时，明确接受可能需要重新授权后，可用 `--allow-signing-change` 执行一次覆盖安装。
 
 ```bash
 python3 scripts/verify-release.py --app /Applications/DropPoint.app \
   --reference .build/Release/Build/Products/Release/DropPoint.app
 ```
 
-当前使用本地 ad-hoc 签名，没有 Developer ID 公证。升级后 macOS 可能要求重新确认输入监控或屏幕录制权限；更改版本不能代替系统授权。日后正式分发可使用稳定的 Developer ID 身份和公证流程，不关闭 Gatekeeper。
+本机可继续使用当前安装版的 Apple Development 身份。对外分发应固定使用同一 Developer ID Application 身份并公证。切换身份后，macOS 可能要求为当前安装副本重新授权。
 
 推送使用普通 fast-forward 更新，保留历史；先确认云端主分支没有新提交。版本标签应指向同一已验证提交，不强制改写旧标签。发布二进制发行包是独立动作，代码推送本身不会更新 GitHub Releases 下载资产。
 

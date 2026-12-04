@@ -192,12 +192,14 @@ final class DragPassThroughNSView: NSView {
         let window: NSWindow?
         let keepOpen: Bool
         let action: DragDefaultAction
+        let eventTime: TimeInterval
+        let submissionTime: TimeInterval
         let onBegan: (() -> Void)?
         let onEnded: ((NSDragOperation, Bool) -> Void)?
     }
     private var dragLease: DragLease?
-    private var dragOutMouseDownPoint: NSPoint = .zero
-    private let dragOutThreshold: CGFloat = 5
+    private var dragOutMouseDownPoint: NSPoint?
+    private let dragOutThreshold: CGFloat = 3
 
     override func hitTest(_ point: NSPoint) -> NSView? { self }
 
@@ -254,7 +256,7 @@ final class DragPassThroughNSView: NSView {
         }
         dragOutGesture.mouseDown()
         dragKeepOpen = event.modifierFlags.contains(.shift)
-        dragOutMouseDownPoint = convert(event.locationInWindow, from: nil)
+        dragOutMouseDownPoint = event.locationInWindow
         if event.clickCount >= 2 {
             onFileDoubleClick?()
         } else {
@@ -267,26 +269,42 @@ final class DragPassThroughNSView: NSView {
             continueWindowDrag(with: event)
             return
         }
-        guard dropStore?.isClosed != true, !dragOutGesture.hasStartedDrag,
-              let items = itemsProvider?(), !items.isEmpty else { return }
-        let current = convert(event.locationInWindow, from: nil)
-        let dx = current.x - dragOutMouseDownPoint.x
-        let dy = current.y - dragOutMouseDownPoint.y
+        guard dragLease == nil, dropStore?.isClosed != true, let window,
+              let dragView = window.contentView,
+              let mouseDown = dragOutMouseDownPoint else { return }
+        let dx = event.locationInWindow.x - mouseDown.x
+        let dy = event.locationInWindow.y - mouseDown.y
         guard dx * dx + dy * dy > dragOutThreshold * dragOutThreshold else { return }
+        guard NSEvent.pressedMouseButtons & 1 != 0,
+              let items = itemsProvider?(), !items.isEmpty else { return }
         guard dragOutGesture.claimDragStart() else { return }
+        dragOutMouseDownPoint = nil
 
-        let point = convert(event.locationInWindow, from: nil)
-        let draggingItems = items.enumerated().map { index, item -> NSDraggingItem in
+        // AppKit clips the initial image to the initiating view's visible area.
+        // Use the stable shelf root so a tile's small or changing bounds cannot clip it.
+        // Start at the current pointer so an earlier mouse-down cannot
+        // rewind the preview when AppKit takes over tracking.
+        let draggingItems = Self.makeDraggingItems(items, anchoredAt: event.locationInWindow, in: dragView)
+        dragLease = DragLease(source: self, window: window, keepOpen: dragKeepOpen,
+                              action: dragAction, eventTime: event.timestamp,
+                              submissionTime: ProcessInfo.processInfo.systemUptime,
+                              onBegan: onDragBegan, onEnded: onDragOutEnded)
+        dragView.beginDraggingSession(with: draggingItems, event: event, source: self)
+    }
+
+    static func makeDraggingItems(_ items: [ShelfItem], anchoredAt windowPoint: NSPoint, in dragView: NSView) -> [NSDraggingItem] {
+        let point = dragView.convert(windowPoint, from: nil)
+        let size = NSSize(width: 76, height: 76)
+        let frame = NSRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                           width: size.width, height: size.height)
+        let transparentImage = NSImage(size: NSSize(width: 1, height: 1))
+        return items.enumerated().map { index, item in
             let draggingItem = NSDraggingItem(pasteboardWriter: item.url as NSURL)
-            let offset = CGFloat(min(index, 2)) * 5
-            let frame = NSRect(x: point.x - 38 + offset, y: point.y - 38 - offset, width: 76, height: 76)
-            draggingItem.setDraggingFrame(frame, contents: item.image)
+            // AppKit validates every item's frame when starting a session, even
+            // invisible items. Keep one visible preview without zero-sized frames.
+            draggingItem.setDraggingFrame(frame, contents: index == 0 ? item.image : transparentImage)
             return draggingItem
         }
-        dragLease = DragLease(source: self, window: window, keepOpen: dragKeepOpen,
-                              action: dragAction, onBegan: onDragBegan, onEnded: onDragOutEnded)
-        let session = beginDraggingSession(with: draggingItems, event: event, source: self)
-        session.animatesToStartingPositionsOnCancelOrFail = true
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -298,10 +316,12 @@ final class DragPassThroughNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let completedFileClick = dragOutGesture.isMouseDown && !dragOutGesture.hasStartedDrag
         windowDragTracker.end()
         dragOutGesture.mouseUp()
         dragKeepOpen = false
-        dragOutMouseDownPoint = .zero
+        dragOutMouseDownPoint = nil
+        if completedFileClick { (window as? ShelfPanel)?.activateForShelfClick() }
     }
 
     private func handleBackgroundMouseDown(_ event: NSEvent) {
@@ -350,14 +370,19 @@ final class DragPassThroughNSView: NSView {
 
 extension DragPassThroughNSView: NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
-        let shouldActivate = dragOutGesture.draggingSessionWillBegin()
-        if shouldActivate {
-            dragLease?.onBegan?()
-        } else {
-            session.animatesToStartingPositionsOnCancelOrFail = false
-            hideLateDraggingItems(in: session)
-            postReleaseForLateDraggingSession(at: screenPoint)
-        }
+        session.draggingFormation = .none
+        session.draggingLeaderIndex = 0
+        session.animatesToStartingPositionsOnCancelOrFail = false
+        guard let lease = dragLease else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let didBegin = dragOutGesture.draggingSessionWillBegin()
+        AppDiagnostics.record("native-drag-start", category: "Drag", fields: [
+            "shelf": dropStore?.diagnosticID ?? "unknown",
+            "eventAgeMs": String(format: "%.1f", (now - lease.eventTime) * 1_000),
+            "appKitStartMs": String(format: "%.1f", (now - lease.submissionTime) * 1_000),
+            "activated": String(didBegin)
+        ])
+        if didBegin { lease.onBegan?() }
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -373,6 +398,10 @@ extension DragPassThroughNSView: NSDraggingSource {
         let didActivate = dragOutGesture.draggingSessionEnded()
         let lease = dragLease
         dragLease = nil
+        AppDiagnostics.record("native-drag-end", category: "Drag", fields: [
+            "shelf": dropStore?.diagnosticID ?? "unknown",
+            "operation": String(operation.rawValue)
+        ])
         withExtendedLifetime(lease) {
             if didActivate, let lease {
                 lease.onEnded?(operation, lease.keepOpen)
@@ -381,32 +410,4 @@ extension DragPassThroughNSView: NSDraggingSource {
         dragKeepOpen = false
     }
 
-    private func postReleaseForLateDraggingSession(at screenPoint: NSPoint) {
-        guard let window else { return }
-        let location = window.convertPoint(fromScreen: screenPoint)
-        guard let release = NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: location,
-            modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 0
-        ) else { return }
-        NSApp.postEvent(release, atStart: true)
-    }
-
-    private func hideLateDraggingItems(in session: NSDraggingSession) {
-        let transparentImage = NSImage(size: NSSize(width: 1, height: 1))
-        session.enumerateDraggingItems(
-            options: [],
-            for: self,
-            classes: [NSURL.self],
-            searchOptions: [:]
-        ) { draggingItem, _, _ in
-            draggingItem.setDraggingFrame(draggingItem.draggingFrame, contents: transparentImage)
-        }
-    }
 }

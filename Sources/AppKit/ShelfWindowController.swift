@@ -13,11 +13,11 @@ final class ShelfPanel: NSPanel {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             AppDiagnostics.record("shelf-pointer-down", category: "Window", fields: [
                 "window": String(windowNumber), "contentClass": contentView.map { String(describing: type(of: $0)) } ?? "none"])
-            if !NSApp.isActive {
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            if !isKeyWindow {
-                makeKey()
+            // A file press can become a drag into the currently active app.
+            // Leave that app's focus alone until the press resolves as a click.
+            if event.type != .leftMouseDown || event.clickCount != 1
+                || !isFileDragPress(event) {
+                activateForShelfClick()
             }
         }
         onGestureEvent?(event)
@@ -31,6 +31,18 @@ final class ShelfPanel: NSPanel {
             return
         }
         super.sendEvent(event)
+    }
+
+    private func isFileDragPress(_ event: NSEvent) -> Bool {
+        guard ShelfPointerInteractionPolicy.fileDragIntent(modifiers: event.modifierFlags) == .dragFiles,
+              let content = contentView else { return false }
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        return (content.hitTest(point) as? DragPassThroughNSView)?.itemsProvider != nil
+    }
+
+    func activateForShelfClick() {
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if !isKeyWindow { makeKey() }
     }
 }
 
@@ -62,6 +74,7 @@ final class ShelfWindowController: NSWindowController, NSWindowDelegate {
     private var isAnimatingOut: Bool { outDisposition != nil }
     private var pendingDragDisposition: OutDisposition?
     private var hasClosed = false
+    var isClosing: Bool { hasClosed || outDisposition == .close || pendingDragDisposition == .close }
     private var visibilityGeneration = 0
     private var isProgrammaticallyMoving = false
     private var programmaticMoveGeneration = 0
@@ -150,6 +163,7 @@ final class ShelfWindowController: NSWindowController, NSWindowDelegate {
             // Return work from inside the search field too.
             guard let eventWindow = event.window,
                   eventWindow === self.window else { return event }
+            guard !self.store.isRenamingInline else { return event }
             guard Self.isCommandW(event) else { return event }
             self.closeAnimated()
             return nil
@@ -628,6 +642,10 @@ final class ShelfWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handleOptionGestureEvent(_ event: NSEvent) {
+        guard !store.isRenamingInline else {
+            cancelOptionHold()
+            return
+        }
         guard window?.isKeyWindow == true, store.isFocused else {
             cancelOptionHold()
             return
@@ -700,6 +718,7 @@ final class ShelfWindowController: NSWindowController, NSWindowDelegate {
     private func handlePrecisionScroll(_ event: NSEvent) -> Bool {
         guard event.hasPreciseScrollingDeltas,
               event.momentumPhase.isEmpty,
+              !store.isRenamingInline,
               !store.items.isEmpty,
               !store.isPullClearing else {
             return false
